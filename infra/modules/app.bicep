@@ -17,6 +17,7 @@ param containerCpu string
 param containerMemory string
 param javaMaxHeap string
 param memoryAlertBytes int
+param telemetrySamplingPercentage int
 
 param jdbcUrl string
 param dbUser string
@@ -44,12 +45,39 @@ var realtimeFeeds = '[{"tripUpdatesUrl":"https://cdn.mbta.com/realtime/TripUpdat
 // recording every database query and every warning produced 1.5 to 2 GB a day,
 // several times the workspace's daily cap. Individual database queries are
 // not recorded, and server log lines are collected at error level only.
-// Requests and the downloads from cdn.mbta.com are still recorded in full.
-// Two attribute names are listed because the name differs between agent
-// versions; an entry that matches nothing is harmless.
+// Requests (with the work done inside them) and error lines are recorded at
+// telemetrySamplingPercentage; each recorded item carries an item count, so
+// totals in queries remain right. The server's own downloads from
+// cdn.mbta.com stay at 100% because the optional realtime-fetch alert counts
+// them. Metrics and the availability test are never sampled.
+// Two attribute names are listed for each rule because the name differs
+// between agent versions; an entry that matches nothing is harmless.
 var agentConfig = {
   sampling: {
+    percentage: telemetrySamplingPercentage
     overrides: [
+      {
+        telemetryType: 'dependency'
+        attributes: [
+          {
+            key: 'url.full'
+            value: 'https?://cdn\\.mbta\\.com/.*'
+            matchType: 'regexp'
+          }
+        ]
+        percentage: 100
+      }
+      {
+        telemetryType: 'dependency'
+        attributes: [
+          {
+            key: 'http.url'
+            value: 'https?://cdn\\.mbta\\.com/.*'
+            matchType: 'regexp'
+          }
+        ]
+        percentage: 100
+      }
       {
         telemetryType: 'dependency'
         attributes: [

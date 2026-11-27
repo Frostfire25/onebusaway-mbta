@@ -54,6 +54,11 @@ param javaMaxHeap string = '1280m'
 @description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB.')
 param memoryAlertBytes int = 1932735283
 
+@description('Percentage of requests the server records in Application Insights. Counts stay accurate because each recorded item carries how many it stands for.')
+@minValue(1)
+@maxValue(100)
+param telemetrySamplingPercentage int = 10
+
 @description('Optional suffix for the new revision. Deploy.ps1 sets one so every deployment starts a fresh revision.')
 param revisionSuffix string = ''
 
@@ -348,6 +353,7 @@ module app 'modules/app.bicep' = if (deployApp) {
     containerMemory: containerMemory
     javaMaxHeap: javaMaxHeap
     memoryAlertBytes: memoryAlertBytes
+    telemetrySamplingPercentage: telemetrySamplingPercentage
     jdbcUrl: 'jdbc:postgresql://${database.name}.postgres.database.azure.com:5432/${databaseName}?sslmode=require'
     dbUser: dbAdminLogin
     dbPassword: dbAdminPassword

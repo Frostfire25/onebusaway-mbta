@@ -63,6 +63,8 @@ az group delete --name rg-oba-mbta
   finished, so one false "not answering" email at first deployment is expected.
 - The Application Insights agent, left alone, records every database query:
   1.5 to 2 GB a day. `modules/app.bicep` turns that off.
+- Requests are sampled at `telemetrySamplingPercentage` (default 10). Count
+  them in queries with `sum(ItemCount)`, not `count()`.
 - Azure also creates things the template does not list: a load balancer and
   one public address in a managed `ME_...` group (billed, removed with the
   environment), an Application Insights "Failure Anomalies" rule with its
