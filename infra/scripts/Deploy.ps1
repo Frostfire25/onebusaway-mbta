@@ -70,8 +70,20 @@ $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
 Write-Host '1/4 Deploying network, database, registry and monitoring (about 10 to 15 minutes)...'
 $parameterFile = New-ParameterFile ($common + @{ dbAdminPassword = $dbPassword })
 try {
-    $first = Invoke-AzJson deployment group create --resource-group $ResourceGroup --name "oba-mbta-base-$stamp" `
-        --template-file $template --parameters "@$parameterFile" --query properties.outputs
+    # Azure can report the new virtual network as "not found" to the private
+    # DNS link for a few seconds after creating it. A second attempt picks up
+    # where the first stopped.
+    foreach ($attempt in 1, 2) {
+        try {
+            $first = Invoke-AzJson deployment group create --resource-group $ResourceGroup --name "oba-mbta-base-$stamp-$attempt" `
+                --template-file $template --parameters "@$parameterFile" --query properties.outputs
+            break
+        }
+        catch {
+            if ($attempt -eq 2) { throw }
+            Write-Host '    First attempt failed; trying once more...'
+        }
+    }
 }
 finally { Remove-Item $parameterFile -Force -ErrorAction SilentlyContinue }
 $registryName = $first.registryName.value
