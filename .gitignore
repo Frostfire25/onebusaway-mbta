@@ -1,0 +1,5 @@
+.env
+# Feed downloaded by infra/scripts/Build-BundleImage.ps1
+infra/image/mbta_gtfs.zip
+# Compiled output of infra/main.bicep
+infra/*.json
