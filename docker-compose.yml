@@ -1,0 +1,84 @@
+# OneBusAway for the MBTA, for local testing with Docker Desktop.
+#
+# Based on https://github.com/OneBusAway/onebusaway-docker, using the published
+# images instead of building them. See README.md for how to run it.
+#
+# The project name is fixed so the volumes below keep the same names (and
+# therefore their data) no matter which folder this file is run from.
+name: onebusaway-mbta
+
+services:
+  # One-shot job, not started by `docker compose up`. It downloads the MBTA
+  # GTFS feed and writes the transit data bundle into the oba-bundle volume:
+  #
+  #   docker compose run --rm oba_bundler
+  oba_bundler:
+    image: opentransitsoftwarefoundation/onebusaway-bundle-builder:${OBA_IMAGE_TAG:-2.7.3-v1.0.0}
+    profiles: ["bundle"]
+    volumes:
+      - oba-bundle:/bundle
+    environment:
+      GTFS_URL: https://cdn.mbta.com/MBTA_GTFS.zip
+
+  oba_database:
+    image: mysql:8.4
+    environment:
+      # MySQL only reads these when it initialises an empty data volume.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Copy .env.example to .env and set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: oba_database
+      MYSQL_USER: oba_user
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Copy .env.example to .env and set MYSQL_PASSWORD}
+    # No published port: oba_app reaches the database over the compose network.
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # Over TCP on purpose: the temporary server MySQL runs while initialising
+      # an empty volume has networking disabled, so this only passes once the
+      # real server is up.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  oba_app:
+    image: opentransitsoftwarefoundation/onebusaway-api-webapp:${OBA_IMAGE_TAG:-2.7.3-v1.0.0}
+    depends_on:
+      oba_database:
+        condition: service_healthy
+    environment:
+      JDBC_URL: jdbc:mysql://oba_database:3306/oba_database
+      JDBC_DRIVER: com.mysql.cj.jdbc.Driver
+      JDBC_USER: oba_user
+      JDBC_PASSWORD: ${MYSQL_PASSWORD:?Copy .env.example to .env and set MYSQL_PASSWORD}
+      # Registers an API key named TEST. Local testing only; remove it before
+      # this is reachable from the internet.
+      TEST_API_KEY: TEST
+      # Must match agency_timezone in the feed's agency.txt.
+      TZ: America/New_York
+      CATALINA_OPTS: -Xmx${OBA_MAX_HEAP:-3g}
+      # GTFS_URL is deliberately not set here: with it, this image rebuilds the
+      # whole bundle on every start. The bundle comes from oba_bundler instead.
+      #
+      # agencyIds are the agency_id values in the MBTA feed's agency.txt:
+      # 1 = MBTA, 3 = Cape Cod RTA (CapeFLYER). OneBusAway tries each one when
+      # matching realtime trip and stop ids to the bundle.
+      GTFS_RT_FEEDS: >-
+        [{"tripUpdatesUrl":"https://cdn.mbta.com/realtime/TripUpdates.pb",
+        "vehiclePositionsUrl":"https://cdn.mbta.com/realtime/VehiclePositions.pb",
+        "alertsUrl":"https://cdn.mbta.com/realtime/Alerts.pb",
+        "refreshInterval":"30",
+        "agencyIds":["1","3"]}]
+    volumes:
+      - oba-bundle:/bundle
+    ports:
+      # Only 8080 (the API) is published. Loopback by default; set
+      # OBA_BIND_ADDRESS=0.0.0.0 in .env to reach it from other devices.
+      - "${OBA_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  oba-bundle:
+  mysql-data:
