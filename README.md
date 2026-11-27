@@ -33,7 +33,9 @@ with its default WSL 2 backend. Run the commands from this folder.
    ```
 
 3. Build the MBTA bundle. This downloads the feed and processes it, which takes
-   a while and several GB of memory. It is finished when the command returns.
+   about 3 minutes and about 3 GB of memory. It is finished when the command
+   returns. The log contains some `ERROR` lines about individual trips and
+   stops in the feed; they do not stop the build.
 
    ```powershell
    docker compose run --rm oba_bundler
@@ -41,8 +43,9 @@ with its default WSL 2 backend. Run the commands from this folder.
    ```
 
 4. Start the database and the API server, and watch the server start. It is
-   ready when the log shows `Server startup in [...] milliseconds`; press
-   `Ctrl+C` to stop watching (the server keeps running).
+   ready when the log shows `Server startup in [...] milliseconds`, about a
+   minute after starting; press `Ctrl+C` to stop watching (the server keeps
+   running).
 
    ```powershell
    docker compose up -d
@@ -55,10 +58,14 @@ with its default WSL 2 backend. Run the commands from this folder.
    curl.exe "http://localhost:8080/api/where/agencies-with-coverage.json?key=TEST"
    curl.exe "http://localhost:8080/api/where/routes-for-agency/1.json?key=TEST"
    curl.exe "http://localhost:8080/api/where/vehicles-for-agency/1.json?key=TEST"
+   curl.exe "http://localhost:8080/api/where/arrivals-and-departures-for-stop/1_70202.json?key=TEST"
    ```
 
-   The first should list the MBTA, the second its routes, and the third live
-   vehicles from the realtime feed (empty when no service is running).
+   The first should list the MBTA, the second its routes, the third live
+   vehicles from the realtime feed, and the fourth the next Green Line trains
+   at Government Center, where `"predicted":true` marks a realtime prediction.
+   The last two are empty when no service is running, and realtime takes up
+   to a minute to appear after the server starts.
 
 ## Day to day
 
@@ -68,6 +75,9 @@ docker compose up -d     # start again
 docker compose down      # remove the containers, keep the bundle and database
 docker compose down -v   # remove everything, including the bundle and database
 ```
+
+After restarting the PC or Docker Desktop, run `docker compose up -d` again:
+the database restarts by itself, but the API server does not.
 
 ### Updating the bundle
 
@@ -90,7 +100,9 @@ is in `docker-compose.yml`:
   updates, vehicle positions and alerts from `https://cdn.mbta.com/realtime/`,
   polled every 30 seconds. None of them need an API key.
 - **Agencies:** the feed contains agency `1` (MBTA) and `3` (Cape Cod RTA).
-  Ids in the API are prefixed with the agency, for example route `1_Red`.
+  Ids in the API are prefixed with the agency: MBTA routes and all stops use
+  `1_` (route `1_Red`, stop `1_70202`), and the one Cape Cod route is
+  `3_CapeFlyer`.
 - **Network:** only port 8080 is published, and only on `127.0.0.1`. The
   database is not reachable from the host; to inspect it, run
   `docker compose exec oba_database mysql -u oba_user -p oba_database`.
@@ -99,22 +111,35 @@ is in `docker-compose.yml`:
 
 ## Troubleshooting
 
-- **The bundle build is killed or runs out of memory.** The build's Java step
-  alone uses up to 3 GB. Docker Desktop on WSL 2 gets half of your PC's memory
-  by default; you can raise that with a `memory=` setting in
+- **The bundle build is killed or runs out of memory.** The build peaks at a
+  little over 3 GB. Docker Desktop on WSL 2 gets half of your PC's memory by
+  default; you can raise that with a `memory=` setting in
   `%UserProfile%\.wslconfig`, followed by `wsl --shutdown`.
 - **`oba_app` runs out of memory.** Raise `OBA_MAX_HEAP` in `.env`.
 - **`Access denied` for `oba_user` after changing a password.** MySQL keeps the
   passwords from when its volume was created. Change them back, or start fresh
   with `docker compose down -v` and rebuild the bundle.
 
-## Not yet verified
+## What has been verified
 
-This configuration has been checked against the upstream images' scripts and
-the live MBTA feeds, but it had not been run when it was written. In particular:
+Run on 2026-11-26 on Windows 11 with Docker Desktop (engine 29.9.3, WSL 2,
+16 CPUs, 7.6 GB of memory for Docker), using the feed version
+`Fall 2026, 2026-11-25, version D`:
 
-- How long the bundle build takes and how much memory it needs.
-- Whether a 3 GB heap suits the API server for a feed this size.
-- Which agency prefix stop ids get. The feed lists agency `3` before agency `1`,
-  and OneBusAway uses the first agency for stops, so they may be `3_...` rather
-  than `1_...`. Realtime is configured with both ids for this reason.
+- **Bundle build:** about 2.5 to 3 minutes, peaking at a little over 3 GB of
+  memory. The bundle is 340 MB.
+- **API server:** starts in about a minute. With a 3 GB heap limit it held
+  about 450 MB of live data and the container used 1.6 to 1.9 GB.
+- **Data:** 367 MBTA routes, 10,229 stops and the CapeFLYER route are served.
+- **Realtime:** about 250 live vehicles, predictions on arrivals for bus and
+  subway stops, and service alerts were all present late on a holiday evening.
+- **Persistence:** the bundle and the database were unchanged after
+  `docker compose down` followed by `docker compose up -d`.
+- **Updating the bundle:** the three commands above rebuilt the bundle and
+  brought the server back with realtime.
+
+Not yet verified:
+
+- Reaching the API from another device with `OBA_BIND_ADDRESS=0.0.0.0`.
+- Memory use over days of running, or at weekday peak service.
+- The official OneBusAway phone apps pointed at this server.
