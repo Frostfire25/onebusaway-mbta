@@ -4,22 +4,22 @@ OneBusAway for the MBTA on Azure Container Apps, with a private PostgreSQL
 database and Application Insights. Everything is described in one Bicep
 template and deployed as a single Azure deployment; nothing is created by hand.
 
-**Status on 2026-11-27: nothing has been deployed.** The template compiles and
-Azure's what-if check accepts it. Deploying for real creates billed resources.
+**Status: deployed on 2026-11-27** to resource group `rg-oba-mbta` in
+`centralus`. These resources are billed (about $4.40 a day) until the group is
+deleted.
 
 ## Files
 
 | File | What it does | Checked how |
 | --- | --- | --- |
-| `main.bicep` | Network, database, registry, monitoring, Container Apps environment, budget alert. | Compiles; what-if against the subscription lists 22 resources to create and no errors. Never deployed. |
-| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Same. |
-| `image/Dockerfile` | Server image with the schedule bundle and the Application Insights agent built in. | Built on this PC; the image started and served against PostgreSQL 16 with TLS required. |
-| `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run on this PC. |
-| `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | `-WhatIf` run; the real path has never run. |
-| `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Parses; never run. |
-| `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure. | Run in Git Bash on this PC. Not yet run inside the server image. |
-| `scripts/Common.ps1` | Helpers shared by the scripts. | Parses; the password and parameter-file helpers were run. |
-
+| `main.bicep` | Network, database, registry, monitoring, Container Apps environment, budget alert. | Deployed. |
+| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed. The telemetry setting in it was applied to the running server by hand and has not yet gone through a template deployment. |
+| `image/Dockerfile` | Server image with the schedule bundle and the Application Insights agent built in. | Built, pushed and running. |
+| `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run as part of the deployment. |
+| `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | Run for real. Its retry of the first step was added after the run and has not itself been exercised. |
+| `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Never run. |
+| `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure. | Ran in Azure inside the server image and logged its line. |
+| `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
 ## See what would be created
 
 ```powershell
@@ -55,20 +55,34 @@ Delete the resource group. This removes everything, including the database:
 az group delete --name rg-oba-mbta
 ```
 
-## Things to check on the first real deployment
+## What the first deployment showed
 
-- The database accepts the server's connections and the server creates its
-  tables (it did against a local PostgreSQL 16).
-- `feed-check.sh` prints its status line inside the server image, which uses
-  `wget` where the local test used `curl`.
-- The memory alert threshold (90% of 2 GiB). Locally the container's total
-  including file cache reached 1.92 GiB while the server itself used 1.34 GiB,
-  so the threshold may need raising if it fires at rest.
-- Whether the Application Insights agent records the server's downloads from
-  `cdn.mbta.com`. If it does, set `enableRealtimeFetchAlert` to `true`.
+- The private DNS link can fail once with "virtual network not found" right
+  after the network is created. `Deploy.ps1` now retries that step.
+- The availability test starts before the server's first start-up has
+  finished, so one false "not answering" email at first deployment is expected.
+- The Application Insights agent, left alone, records every database query:
+  1.5 to 2 GB a day. `modules/app.bicep` turns that off.
+- Azure also creates things the template does not list: a load balancer and
+  one public address in a managed `ME_...` group (billed, removed with the
+  environment), an Application Insights "Failure Anomalies" rule with its
+  action group (free), and a `NetworkWatcherRG` group (free, and not removed
+  when `rg-oba-mbta` is deleted).
+- The agent does record the server's downloads from `cdn.mbta.com`, so
+  `enableRealtimeFetchAlert` can be set to `true`. It adds a second log alert,
+  about $0.50 a month.
 
+## Running Deploy.ps1 again
+
+It is safe to rerun. Each run generates a new database password and updates
+both the database and the server with it. The budget's start date is the first
+of the current month; if a rerun in a later month is refused for that reason,
+pass `-BudgetAmount 0`, which leaves the existing budget alone. This has not
+been tried.
 ## Secrets
 
 None are stored here. `Deploy.ps1` generates the database password in memory
-and passes it to Azure through a temporary parameter file that it deletes. To
-change the password, run `Deploy.ps1` again.
+and passes it to Azure through a temporary parameter file that it deletes. The
+password then exists in two places: the PostgreSQL server (administrator
+`oba_admin`) and the container app's secret `jdbc-password`. To change it, run
+`Deploy.ps1` again.
