@@ -51,6 +51,12 @@ param containerMemory string = '2Gi'
 @description('Maximum Java heap for the server. Leaves room in the container for everything outside the heap.')
 param javaMaxHeap string = '1280m'
 
+@description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB.')
+param memoryAlertBytes int = 1932735283
+
+@description('Optional suffix for the new revision. Deploy.ps1 sets one so every deployment starts a fresh revision.')
+param revisionSuffix string = ''
+
 @description('Monthly amount in USD at which the budget alert emails. Zero skips the budget.')
 param budgetAmount int = 120
 
@@ -130,7 +136,6 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   }
   properties: {
     adminUserEnabled: false
-    anonymousPullEnabled: false
   }
 }
 
@@ -333,17 +338,20 @@ module app 'modules/app.bicep' = if (deployApp) {
     namePrefix: namePrefix
     tags: tags
     environmentId: environment.id
-    registryLoginServer: registry.properties.loginServer
+    // Built from names rather than read from the resources, so that what-if
+    // can show the module's contents before anything exists.
+    registryLoginServer: '${registry.name}${az.environment().suffixes.acrLoginServer}'
     appIdentityId: appIdentity.id
     apiImage: apiImage
+    revisionSuffix: revisionSuffix
     containerCpu: containerCpu
     containerMemory: containerMemory
     javaMaxHeap: javaMaxHeap
-    jdbcUrl: 'jdbc:postgresql://${database.properties.fullyQualifiedDomainName}:5432/${databaseName}?sslmode=require'
+    memoryAlertBytes: memoryAlertBytes
+    jdbcUrl: 'jdbc:postgresql://${database.name}.postgres.database.azure.com:5432/${databaseName}?sslmode=require'
     dbUser: dbAdminLogin
     dbPassword: dbAdminPassword
-    appInsightsId: appInsights.id
-    appInsightsConnectionString: appInsights.properties.ConnectionString
+    appInsightsName: appInsights.name
     logWorkspaceId: logWorkspace.id
     actionGroupId: actionGroup.id
     databaseServerId: database.id
@@ -396,6 +404,6 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = if (budgetAmount > 
 output registryName string = registry.name
 output registryLoginServer string = registry.properties.loginServer
 output databaseServerName string = database.name
-output containerAppName string = deployApp ? app.outputs.containerAppName : ''
-output feedCheckJobName string = deployApp ? app.outputs.feedCheckJobName : ''
-output apiUrl string = deployApp ? app.outputs.apiUrl : ''
+output containerAppName string = deployApp ? app!.outputs.containerAppName : ''
+output feedCheckJobName string = deployApp ? app!.outputs.feedCheckJobName : ''
+output apiUrl string = deployApp ? app!.outputs.apiUrl : ''

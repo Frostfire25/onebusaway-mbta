@@ -1,55 +1,74 @@
-# Azure deployment files
+# Azure deployment
 
 OneBusAway for the MBTA on Azure Container Apps, with a private PostgreSQL
-database and Application Insights. The full plan, costs and open decisions are
-in the session's hosting plan; this file says what is here and what is not.
+database and Application Insights. Everything is described in one Bicep
+template and deployed as a single Azure deployment; nothing is created by hand.
 
-**Status: work in progress, paused on 2026-11-27. Nothing here has been
-deployed, and `main.bicep` has never been compiled.**
+**Status on 2026-11-27: nothing has been deployed.** The template compiles and
+Azure's what-if check accepts it. Deploying for real creates billed resources.
 
-## What is here
+## Files
 
-| File | State |
-| --- | --- |
-| `image/Dockerfile` | **Tested locally.** Builds the server image with the schedule bundle and the Application Insights agent baked in. The resulting image started and served against PostgreSQL 16 with TLS required. |
-| `scripts/Build-BundleImage.ps1` | **Tested locally.** Downloads the feed, reads its dates and builds the image. Pushes nothing. |
-| `scripts/feed-check.sh` | **Tested in Git Bash only** (the `curl` path). The `wget` path, which the server image would use, is untested. |
-| `main.bicep` | **Untested and incomplete.** Written but never compiled or run through what-if. It references `modules/app.bicep`, which does not exist yet, so it will not compile as it stands. |
+| File | What it does | Checked how |
+| --- | --- | --- |
+| `main.bicep` | Network, database, registry, monitoring, Container Apps environment, budget alert. | Compiles; what-if against the subscription lists 22 resources to create and no errors. Never deployed. |
+| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Same. |
+| `image/Dockerfile` | Server image with the schedule bundle and the Application Insights agent built in. | Built on this PC; the image started and served against PostgreSQL 16 with TLS required. |
+| `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run on this PC. |
+| `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | `-WhatIf` run; the real path has never run. |
+| `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Parses; never run. |
+| `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure. | Run in Git Bash on this PC. Not yet run inside the server image. |
+| `scripts/Common.ps1` | Helpers shared by the scripts. | Parses; the password and parameter-file helpers were run. |
 
-## What is missing
-
-1. `modules/app.bicep`, taking the parameters `main.bicep` passes to it:
-   - The container app: 1 vCPU / 2 Gi, exactly one replica, single revision
-     mode, external ingress on port 8080, image pulled from the registry with
-     the app's managed identity.
-   - Its environment: `TZ=America/New_York`, `CATALINA_OPTS=-Xmx1280m`,
-     `JDBC_URL` (PostgreSQL, `sslmode=require`), `JDBC_DRIVER=org.postgresql.Driver`,
-     `JDBC_USER`, `JDBC_PASSWORD` from a secret, `GTFS_RT_FEEDS` as in the local
-     Compose file, `JAVA_TOOL_OPTIONS=-javaagent:/opt/appinsights/applicationinsights-agent.jar`,
-     `APPLICATIONINSIGHTS_CONNECTION_STRING` from a secret,
-     `APPLICATIONINSIGHTS_ROLE_NAME=oba-api`, `FEED_LAST_MODIFIED`, `FEED_END_DATE`.
-   - Probes on `/api/where/agencies-with-coverage.json?key=org.onebusaway.iphone`
-     (startup and readiness) and TCP 8080 (liveness). The server took 141 s to
-     answer on 1 CPU locally; allow several times that.
-   - The daily job that runs `scripts/feed-check.sh` in the same image.
-   - The availability test, its alert, and the restart, memory, database-health
-     and feed-status alerts.
-2. `scripts/Deploy.ps1`: generate the database password, deploy `main.bicep`
-   without an image, restart the database once so `max_connections` applies,
-   build and push the image, then deploy again with the image.
-3. `scripts/Update-Bundle.ps1`: when the MBTA publishes a new feed, build and
-   push a new image and point the app and the job at it.
-
-## First thing to do on resuming
-
-Confirm the region with the user (`centralus` is provisional), then write
-`modules/app.bicep`, compile with `az bicep build --file infra/main.bicep`, and
-run what-if against the resource group before creating anything:
+## See what would be created
 
 ```powershell
-az deployment group what-if --resource-group rg-oba-mbta --template-file infra/main.bicep `
-  --parameters alertEmail=<address> dbAdminPassword=<throwaway> apiImage=oba-mbta-api:placeholder
+.\infra\scripts\Deploy.ps1 -AlertEmail you@example.com -WhatIf
 ```
 
-What-if creates nothing. Everything after it costs money and needs the user's
-go-ahead.
+## Deploy
+
+Needs the Azure CLI signed in (`az login`) and Docker Desktop running.
+
+```powershell
+.\infra\scripts\Deploy.ps1 -AlertEmail you@example.com
+```
+
+It prints the server address and a link that adds the server to the
+OneBusAway phone app. The region defaults to `centralus`; this subscription
+cannot create the database in `eastus` or `eastus2`.
+
+## When the MBTA publishes a new schedule
+
+The "schedule needs attention" alert emails you. Then, with Docker Desktop
+running:
+
+```powershell
+.\infra\scripts\Update-Bundle.ps1
+```
+
+## Stop paying
+
+Delete the resource group. This removes everything, including the database:
+
+```powershell
+az group delete --name rg-oba-mbta
+```
+
+## Things to check on the first real deployment
+
+- The database accepts the server's connections and the server creates its
+  tables (it did against a local PostgreSQL 16).
+- `feed-check.sh` prints its status line inside the server image, which uses
+  `wget` where the local test used `curl`.
+- The memory alert threshold (90% of 2 GiB). Locally the container's total
+  including file cache reached 1.92 GiB while the server itself used 1.34 GiB,
+  so the threshold may need raising if it fires at rest.
+- Whether the Application Insights agent records the server's downloads from
+  `cdn.mbta.com`. If it does, set `enableRealtimeFetchAlert` to `true`.
+
+## Secrets
+
+None are stored here. `Deploy.ps1` generates the database password in memory
+and passes it to Azure through a temporary parameter file that it deletes. To
+change the password, run `Deploy.ps1` again.
