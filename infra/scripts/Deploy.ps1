@@ -105,6 +105,11 @@ finally { Remove-Item $parameterFile -Force -ErrorAction SilentlyContinue }
 $dbPassword = $null
 
 $apiUrl = $second.apiUrl.value
+
+# Run the feed check once now. Otherwise the "schedule needs attention" alert
+# would report silence until the job's first scheduled run tomorrow morning.
+Invoke-Az containerapp job start --resource-group $ResourceGroup --name $second.feedCheckJobName.value | Out-Null
+
 Write-Host "Waiting for $apiUrl to answer..."
 $answering = Wait-ForApi -ApiUrl $apiUrl
 

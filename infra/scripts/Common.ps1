@@ -1,6 +1,7 @@
 # Shared helpers for the deployment scripts. Dot-source this file.
 
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 function Get-AzCli {
     $command = Get-Command az -ErrorAction SilentlyContinue
@@ -44,8 +45,16 @@ function New-RandomPassword {
     $alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
     $bytes = New-Object byte[] $Length
     $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    try { $generator.GetBytes($bytes) } finally { $generator.Dispose() }
-    return -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
+    try {
+        # The database requires a mix of character classes; a random draw can
+        # miss the digits, so draw again until all three are present.
+        do {
+            $generator.GetBytes($bytes)
+            $password = -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
+        } until ($password -cmatch '[a-z]' -and $password -cmatch '[A-Z]' -and $password -match '[0-9]')
+    }
+    finally { $generator.Dispose() }
+    return $password
 }
 
 # Writes deployment parameters to a temporary file so that secret values never
