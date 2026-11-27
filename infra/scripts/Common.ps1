@@ -14,7 +14,9 @@ function Get-AzCli {
 # Runs the Azure CLI and returns its standard output. Progress and warnings on
 # stderr are shown but do not count as failure; the exit code decides.
 function Invoke-Az {
-    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+    # A plain function on purpose: with a declared parameter PowerShell would
+    # try to bind az options such as -o to its own common parameters.
+    $Arguments = $args
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try { $output = & (Get-AzCli) @Arguments 2>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message -ForegroundColor DarkGray } else { $_ } } }
@@ -24,14 +26,14 @@ function Invoke-Az {
 }
 
 function Invoke-AzJson {
-    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
-    $text = (Invoke-Az @Arguments -o json) | Out-String
+    $Arguments = $args
+    $text = (Invoke-Az @Arguments '-o' 'json') | Out-String
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     return $text | ConvertFrom-Json
 }
 
 function Invoke-Docker {
-    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+    $Arguments = $args
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try { & docker @Arguments 2>&1 | ForEach-Object { Write-Host "$_" -ForegroundColor DarkGray } }
