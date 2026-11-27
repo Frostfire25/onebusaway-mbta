@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+#
+# OneBusAway API server for the MBTA with the schedule bundle already built in.
+#
+# The upstream image can build the bundle itself at start (GTFS_URL), but that
+# needs about 3.5 GiB of memory for a minute or two. Building it here instead
+# lets the running container be sized for serving only, makes restarts quick,
+# and removes the dependency on the MBTA download server at start-up. This is
+# the approach upstream describes in deployment-examples/README.md.
+#
+# Build with infra/scripts/Build-BundleImage.ps1, which downloads the feed into
+# this folder as mbta_gtfs.zip and passes the FEED_* arguments.
+
+ARG OBA_IMAGE_TAG=2.7.3-v1.0.0
+FROM opentransitsoftwarefoundation/onebusaway-api-webapp:${OBA_IMAGE_TAG}
+
+# Application Insights Java agent. It is only loaded when the container is
+# started with JAVA_TOOL_OPTIONS=-javaagent:/opt/appinsights/applicationinsights-agent.jar,
+# so the image runs unchanged without it. The folder belongs to the Tomcat user
+# because the agent writes its own diagnostics log next to the jar.
+ARG APPINSIGHTS_AGENT_VERSION=3.7.10
+ARG APPINSIGHTS_AGENT_SHA256=93a70c8f5d364c7e777f6c4d1b235dba91aef8448bd3fa94359f1d7f3e2eb0ec
+RUN mkdir -p /opt/appinsights \
+ && wget -q -O /opt/appinsights/applicationinsights-agent.jar \
+      "https://github.com/microsoft/ApplicationInsights-Java/releases/download/${APPINSIGHTS_AGENT_VERSION}/applicationinsights-agent-${APPINSIGHTS_AGENT_VERSION}.jar" \
+ && echo "${APPINSIGHTS_AGENT_SHA256}  /opt/appinsights/applicationinsights-agent.jar" | sha256sum -c - \
+ && chown -R oba_user:oba_group /opt/appinsights
+
+# Build the bundle from the feed in the build context. The feed and the
+# intermediate files gtfstidy leaves behind are removed in the same layer; the
+# server only reads the bundle itself.
+RUN --mount=type=bind,source=mbta_gtfs.zip,target=/tmp/mbta_gtfs.zip \
+    mkdir -p /bundle \
+ && cp /tmp/mbta_gtfs.zip /bundle/mbta_gtfs.zip \
+ && GTFS_URL="" GTFS_ZIP_FILENAME=mbta_gtfs.zip /oba/build_bundle.sh \
+ && rm -rf /bundle/mbta_gtfs.zip /bundle/gtfs_tidied.zip /bundle/gtfs-out \
+ && test -s /bundle/TransitGraph.obj
+
+# Which feed this image holds. The daily feed check compares these with what
+# the MBTA is currently publishing.
+ARG FEED_LAST_MODIFIED=unknown
+ARG FEED_START_DATE=unknown
+ARG FEED_END_DATE=unknown
+ARG FEED_VERSION=unknown
+LABEL org.onebusaway.mbta.feed-last-modified="${FEED_LAST_MODIFIED}" \
+      org.onebusaway.mbta.feed-start-date="${FEED_START_DATE}" \
+      org.onebusaway.mbta.feed-end-date="${FEED_END_DATE}" \
+      org.onebusaway.mbta.feed-version="${FEED_VERSION}"
+
+# Never rebuild at start: bootstrap.sh builds only when GTFS_URL is non-empty.
+ENV GTFS_URL=""
