@@ -40,6 +40,47 @@ var healthPath = '/api/where/agencies-with-coverage.json?key=org.onebusaway.ipho
 // Same feeds as the local Compose file: agency 1 is the MBTA, 3 is Cape Cod RTA.
 var realtimeFeeds = '[{"tripUpdatesUrl":"https://cdn.mbta.com/realtime/TripUpdates.pb","vehiclePositionsUrl":"https://cdn.mbta.com/realtime/VehiclePositions.pb","alertsUrl":"https://cdn.mbta.com/realtime/Alerts.pb","refreshInterval":"30","agencyIds":["1","3"]}]'
 
+// Keeps Application Insights data small. Measured on the first deployment:
+// recording every database query and every warning produced 1.5 to 2 GB a day,
+// several times the workspace's daily cap. Individual database queries are
+// not recorded, and server log lines are collected at error level only.
+// Requests and the downloads from cdn.mbta.com are still recorded in full.
+// Two attribute names are listed because the name differs between agent
+// versions; an entry that matches nothing is harmless.
+var agentConfig = {
+  sampling: {
+    overrides: [
+      {
+        telemetryType: 'dependency'
+        attributes: [
+          {
+            key: 'db.system'
+            value: 'postgresql'
+            matchType: 'strict'
+          }
+        ]
+        percentage: 0
+      }
+      {
+        telemetryType: 'dependency'
+        attributes: [
+          {
+            key: 'db.system.name'
+            value: 'postgresql'
+            matchType: 'strict'
+          }
+        ]
+        percentage: 0
+      }
+    ]
+  }
+  instrumentation: {
+    logging: {
+      level: 'ERROR'
+    }
+  }
+}
+
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: appInsightsName
 }
@@ -143,6 +184,10 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             {
               name: 'APPLICATIONINSIGHTS_ROLE_NAME'
               value: 'oba-api'
+            }
+            {
+              name: 'APPLICATIONINSIGHTS_CONFIGURATION_CONTENT'
+              value: string(agentConfig)
             }
             {
               name: 'FEED_LAST_MODIFIED'
