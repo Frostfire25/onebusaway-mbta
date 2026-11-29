@@ -14,7 +14,7 @@ deleted.
 | --- | --- | --- |
 | `main.bicep` | Network, database, registry, monitoring, Container Apps environment, budget alert. | Deployed. |
 | `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed. The telemetry setting in it was applied to the running server by hand and has not yet gone through a template deployment. |
-| `image/Dockerfile` | Server image with the schedule bundle and the Application Insights agent built in. | Built, pushed and running. |
+| `image/Dockerfile` | Server image with the schedule bundle, the Application Insights agent and a SQL Server driver built in. | Built, pushed and running, except the SQL Server driver, which was added later and tested on this computer only (see "SQL Server"). |
 | `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run as part of the deployment. |
 | `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | Run for real. Its retry of the first step was added after the run and has not itself been exercised. |
 | `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Never run. |
@@ -90,6 +90,52 @@ To be sure it is not running, turn it off; nothing can wake it then.
   was awake; the certificate runs to 2027-05-29. `Deploy-TripPlanner.ps1`
   keeps the binding on a redeployment (checked with `-WhatIf` only). Whether
   renewal works while the app is merely asleep is not known.
+
+## SQL Server (image support only; nothing in Azure uses it)
+
+The server image carries Microsoft's SQL Server JDBC driver next to the MySQL
+and PostgreSQL ones. That is the whole change: no OneBusAway configuration
+file was altered, because Hibernate works out the SQL Server dialect from the
+connection, as it already does for its main tables on PostgreSQL. With the
+PostgreSQL settings the image renders exactly the same configuration as
+before (same checksums), and the template still creates PostgreSQL.
+
+To run against SQL Server, start the container with:
+
+```
+JDBC_DRIVER=com.microsoft.sqlserver.jdbc.SQLServerDriver
+JDBC_URL=jdbc:sqlserver://<host>:1433;databaseName=oba_database;encrypt=true
+JDBC_USER=<login>
+JDBC_PASSWORD=<password>
+```
+
+For a local SQL Server container, whose certificate is self-signed, add
+`;trustServerCertificate=true` to the URL.
+
+**Create the database with the collation `Latin1_General_100_CS_AS_SC_UTF8`.**
+The collation cannot be changed afterwards in any practical way. With SQL
+Server's default collation the server still runs, but two things differ from
+PostgreSQL: API keys match in any letter case (`ORG.ONEBUSAWAY.IPHONE` is
+accepted), and text outside Western European characters is stored as `?`.
+
+Tested on 2026-11-29 on this computer, against SQL Server 2022 in a container,
+with the image built from the production bundle:
+
+- First start on an empty database: the server created its own 15 tables (124
+  columns, 12 foreign keys, the same as on PostgreSQL), registered the app
+  keys, and served agencies, 367 routes, live vehicles and predicted arrivals.
+- Keys: the iPhone and Android keys got 200; an unknown key, `TEST` and no key
+  got 401. With the collation above, a key in the wrong letter case got 401.
+- Second start against the same tables: came up, no duplicate keys, no schema
+  changes, no database errors in the log.
+- The same image against PostgreSQL 16 in the same session gave the same
+  tables, rows and answers.
+
+Not tested: Azure SQL Database itself, including whether its smallest tier
+keeps up with the service alerts the server writes; the Application Insights
+agent alongside the SQL Server driver; signing in with a managed identity,
+which per Microsoft's documentation also needs the `azure-identity` library
+and its dependencies added to the image.
 
 ## Stop paying
 

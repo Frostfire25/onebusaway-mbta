@@ -36,6 +36,19 @@ RUN --mount=type=bind,source=mbta_gtfs.zip,target=/tmp/mbta_gtfs.zip \
  && rm -rf /bundle/mbta_gtfs.zip /bundle/gtfs_tidied.zip /bundle/gtfs-out \
  && test -s /bundle/TransitGraph.obj
 
+# SQL Server JDBC driver, next to the MySQL and PostgreSQL drivers the image
+# already carries in each webapp. It is only used when the container is started
+# with JDBC_DRIVER=com.microsoft.sqlserver.jdbc.SQLServerDriver; nothing else
+# in the image is changed, so the other databases behave as before.
+ARG MSSQL_JDBC_VERSION=13.6.3.jre11
+ARG MSSQL_JDBC_SHA256=68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6
+RUN wget -q -O /tmp/mssql-jdbc.jar \
+      "https://repo1.maven.org/maven2/com/microsoft/sqlserver/mssql-jdbc/${MSSQL_JDBC_VERSION}/mssql-jdbc-${MSSQL_JDBC_VERSION}.jar" \
+ && echo "${MSSQL_JDBC_SHA256}  /tmp/mssql-jdbc.jar" | sha256sum -c - \
+ && install -m 644 /tmp/mssql-jdbc.jar "$CATALINA_HOME/webapps/ROOT/WEB-INF/lib/mssql-jdbc.jar" \
+ && install -m 644 /tmp/mssql-jdbc.jar "$CATALINA_HOME/webapps/onebusaway-transit-data-federation-webapp/WEB-INF/lib/mssql-jdbc.jar" \
+ && rm /tmp/mssql-jdbc.jar
+
 # Which feed this image holds. The daily feed check compares these with what
 # the MBTA is currently publishing.
 ARG FEED_LAST_MODIFIED=unknown
