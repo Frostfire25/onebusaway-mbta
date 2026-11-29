@@ -20,6 +20,13 @@ deleted.
 | `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Never run. |
 | `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure. | Ran in Azure inside the server image and logged its line. |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
+| `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed 2026-11-29; what-if showed one create and every other resource ignored. |
+| `otp/Dockerfile`, `otp/otp-config.json` | Trip planner image with the MBTA graph built in. | Built, pushed and running. |
+| `scripts/Build-TripPlannerImage.ps1` | Downloads the schedule and street data and builds that image. Pushes nothing. | Run as part of the deployment, except the street-data step, whose commands were run by hand first and then copied in. |
+| `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real once. Its carrying-over of bound domains on a redeployment was fixed afterwards and has not been exercised. |
+| `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Each of the three run against Azure. |
+| `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the local container and the one in Azure. |
+
 ## See what would be created
 
 ```powershell
@@ -46,6 +53,39 @@ running:
 ```powershell
 .\infra\scripts\Update-Bundle.ps1
 ```
+
+## Trip planner (test)
+
+OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp`, 1 vCPU
+and 2 GiB. The iPhone app (26.4.0 and later) uses it when the region is added
+with `otp-graphql-url=https://<address>/otp`.
+
+It is billed only while a replica is running: about $0.11 an hour at the
+prices read on 2026-11-27. With no requests for ten minutes it goes to sleep
+(zero replicas, nothing billed) and the next request wakes it. Measured in
+Azure on 2026-11-29: a request that wakes it is answered in about 50 seconds,
+later ones in about a second. The app gives up after 60 seconds, so if the
+first trip plan fails, try again.
+
+Anything on the internet that requests the address wakes it for ten minutes.
+To be sure it is not running, turn it off; nothing can wake it then.
+
+```powershell
+.\infra\scripts\Set-TripPlanner.ps1              # Awake, Asleep or Off
+.\infra\scripts\Set-TripPlanner.ps1 -State Off
+.\infra\scripts\Set-TripPlanner.ps1 -State On    # starts it and waits until it answers
+.\infra\scripts\Deploy-TripPlanner.ps1           # rebuild from the newest schedule and redeploy
+```
+
+- The graph holds the schedule that was current when the image was built.
+  After the schedule's end date the planner finds no transit; rebuild then.
+- It plans from the schedule only. Live delays are not fed to it.
+- Street data covers Massachusetts and Rhode Island inside the box
+  `-71.95,41.50,-70.15,42.90`. Building the graph needs about 4 GB of memory
+  in Docker and takes about three minutes.
+- Azure cannot issue or renew the free certificate for a custom domain while
+  the app is Off. Bind the domain while it is on, and expect to bind it again
+  if the app has been off through a renewal.
 
 ## Stop paying
 
@@ -76,8 +116,12 @@ az group delete --name rg-oba-mbta
 
 ## Running Deploy.ps1 again
 
-It is safe to rerun. Each run generates a new database password and updates
-both the database and the server with it. The budget's start date is the first
+It generates a new database password each run and updates both the database
+and the server with it. **It would also remove the custom domain
+`mbta.merrimackcomputer.club` from the API server**, which was bound by hand
+after the first deployment and is not in the template; bind it again
+afterwards, or use `Update-Bundle.ps1`, which leaves domains alone. The
+budget's start date is the first
 of the current month; if a rerun in a later month is refused for that reason,
 pass `-BudgetAmount 0`, which leaves the existing budget alone. This has not
 been tried.
