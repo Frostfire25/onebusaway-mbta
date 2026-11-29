@@ -69,7 +69,14 @@ later ones in about a second. The app gives up after 60 seconds, so if the
 first trip plan fails, try again.
 
 Anything on the internet that requests the address wakes it for ten minutes.
-To be sure it is not running, turn it off; nothing can wake it then.
+On 2026-11-29 that happened constantly: over two hours it slept for about
+three minutes in total, which is about $2.50 a day. It was therefore turned
+Off that evening, and Off is the state to leave it in between tests; nothing
+can wake it then.
+
+Azure's 15-minute replica chart hides short sleeps. To see whether it really
+slept, look for "OTP shutdown started" and "OTP STARTING UP" in its console
+log, or run `Set-TripPlanner.ps1`.
 
 ```powershell
 .\infra\scripts\Set-TripPlanner.ps1              # Awake, Asleep or Off
@@ -90,6 +97,37 @@ To be sure it is not running, turn it off; nothing can wake it then.
   was awake; the certificate runs to 2027-05-29. `Deploy-TripPlanner.ps1`
   keeps the binding on a redeployment (checked with `-WhatIf` only). Whether
   renewal works while the app is merely asleep is not known.
+
+### Application Insights for the trip planner: available, off
+
+The image carries the same Application Insights agent as the API server, and
+`Deploy-TripPlanner.ps1 -AppInsights` (`enableAppInsights` in `otp.bicep`)
+loads it. It is off because of what it does to start-up, measured on this
+computer on 2026-11-29 with 1 CPU and 2 GiB:
+
+| | Without the agent | With the agent |
+| --- | --- | --- |
+| First measurement, two runs each | 20 s, 20 s | 74 s, 72 s |
+| An hour later, computer running slower | 42 s, 44 s | 202 s, 169 s |
+
+In Azure the wake-up from sleep took 49 seconds without the agent and the
+iPhone app waits 60, so with the agent the first trip plan after a sleep
+would fail. Two CPUs (36 s against 20), a quicker compiler setting and a
+reduced set of instrumentations did not close the gap. Memory was not the
+problem: about 60 MB more. None of this was measured in Azure.
+
+With the agent on, tested locally against the real Application Insights:
+
+- Trip plans appear as requests named `POST /gtfs/v1/` under the role
+  `oba-otp`, apart from the server's (`oba-api`). All 6 of 6 were recorded.
+- Sampling is by rate (`telemetryMaxRequestsPerSecond`, 0.5): everything is
+  kept at a trickle and a flood is capped at about 1,800 requests an hour.
+- Health checks are not recorded; log lines are kept from warning level up.
+- Data volume was about 0.33 MB per awake hour plus under 1 KB per request.
+
+It becomes a reasonable thing to turn on if the trip planner ever runs all
+the time, where start-up time no longer matters. Without it, Azure's own
+request count is in the portal: `ca-oba-mbta-otp`, Metrics, Requests.
 
 ## SQL Server (image support only; nothing in Azure uses it)
 

@@ -7,6 +7,7 @@
   .\Deploy-TripPlanner.ps1 -WhatIf      # shows what would change, creates nothing
   .\Deploy-TripPlanner.ps1
   .\Deploy-TripPlanner.ps1 -Image oba-mbta-otp:feed-20261127T211436Z   # redeploy an image already in the registry
+  .\Deploy-TripPlanner.ps1 -AppInsights   # also record requests in Application Insights (slow wake-up; see README)
 #>
 [CmdletBinding()]
 param(
@@ -14,6 +15,8 @@ param(
     [string]$NamePrefix = 'oba-mbta',
     # Skip the build and deploy this image, which must already be in the registry.
     [string]$Image,
+    # Load the Application Insights agent. Leave it out to deploy without it.
+    [switch]$AppInsights,
     [switch]$WhatIf
 )
 
@@ -48,6 +51,7 @@ $parameterFile = New-ParameterFile @{
     image          = $Image
     revisionSuffix = 'd' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
     customDomains  = $domains
+    enableAppInsights = [bool]$AppInsights
 }
 try {
     if ($WhatIf) {

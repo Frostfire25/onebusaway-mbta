@@ -1,5 +1,6 @@
 {
   "otpFeatures": {
-    "ActuatorAPI": true
+    "ActuatorAPI": true,
+    "CostlyAssertions": false
   }
 }
