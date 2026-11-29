@@ -164,6 +164,37 @@ az group delete --name rg-oba-mbta
   `enableRealtimeFetchAlert` can be set to `true`. It adds a second log alert,
   about $0.50 a month.
 
+## Scaling out
+
+The server normally runs one instance and may run two (`apiMaxReplicas`).
+Azure adds the second while the server receives more than 15 requests a
+second (`scaleOutRequestsPerSecond`; counted over the past 15 seconds) and
+removes it about five minutes after traffic drops. A second instance costs
+about 11 cents an hour while it exists. `alert-oba-mbta-scaled-out` emails
+when more than one instance is running, and again when it is back to one.
+
+Tested in Azure on 2026-11-29 with 22 requests a second for seven minutes:
+
+- The second instance was created 14 seconds after the load began and took
+  traffic about 85 seconds later. None of 9,240 requests failed.
+- Database connections peaked at 14 with two instances (10 to 13 with one);
+  the database allows 85. The connection pool is not a constraint at two.
+- The second instance was removed about five minutes after the load stopped.
+- Replacing a revision (one old and one new instance for a minute or two)
+  did not count as "more than one instance", so deployments do not email.
+
+Known effects of running two:
+
+- Each instance downloads the MBTA feeds on its own 30-second cycle, and
+  requests alternate between them. Asking for the same stop once a second, the
+  answer changed between consecutive requests about half the time with two
+  instances (3 times in 59 with one) and sometimes went back to the earlier
+  answer. The differences are the size of one normal feed update.
+- The memory alert reads the average across instances, so a fresh second
+  instance can hide a first one that is near its limit.
+- A spike shorter than about a minute and a half gets no help: the second
+  instance is not ready before it is over.
+
 ## Availability test: off
 
 The outside availability test (`avail-oba-mbta-api`) and its alert

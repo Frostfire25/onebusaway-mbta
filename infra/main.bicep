@@ -54,6 +54,15 @@ param javaMaxHeap string = '1280m'
 @description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB.')
 param memoryAlertBytes int = 1932735283
 
+@description('Most instances of the server that may run at once. 1 means it never scales out. A second instance costs about 11 cents an hour while it exists.')
+@minValue(1)
+@maxValue(3)
+param apiMaxReplicas int = 2
+
+@description('Requests a second, averaged over 15 seconds, above which another instance is added. A just-started instance was measured at about 60% of its CPU at this rate.')
+@minValue(1)
+param scaleOutRequestsPerSecond int = 15
+
 @description('Percentage of requests the server records in Application Insights. Counts stay accurate because each recorded item carries how many it stands for.')
 @minValue(1)
 @maxValue(100)
@@ -356,6 +365,8 @@ module app 'modules/app.bicep' = if (deployApp) {
     containerMemory: containerMemory
     javaMaxHeap: javaMaxHeap
     memoryAlertBytes: memoryAlertBytes
+    apiMaxReplicas: apiMaxReplicas
+    scaleOutRequestsPerSecond: scaleOutRequestsPerSecond
     telemetrySamplingPercentage: telemetrySamplingPercentage
     jdbcUrl: 'jdbc:postgresql://${database.name}.postgres.database.azure.com:5432/${databaseName}?sslmode=require'
     dbUser: dbAdminLogin

@@ -17,6 +17,8 @@ param containerCpu string
 param containerMemory string
 param javaMaxHeap string
 param memoryAlertBytes int
+param apiMaxReplicas int
+param scaleOutRequestsPerSecond int
 param telemetrySamplingPercentage int
 
 param jdbcUrl string
@@ -265,11 +267,24 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           ]
         }
       ]
-      // Exactly one instance. Each instance polls the feeds and holds about 20
-      // database connections; raise maxReplicas here to scale out later.
+      // One instance normally. A second is added while the server receives
+      // more than scaleOutRequestsPerSecond (Azure counts the requests of the
+      // past 15 seconds and divides by 15) and removed about five minutes
+      // after traffic drops. Each instance polls the feeds itself, so two
+      // instances can give slightly different predictions for up to 30 s.
       scale: {
         minReplicas: 1
-        maxReplicas: 1
+        maxReplicas: apiMaxReplicas
+        rules: apiMaxReplicas > 1 ? [
+          {
+            name: 'requests-per-second'
+            http: {
+              metadata: {
+                concurrentRequests: string(scaleOutRequestsPerSecond)
+              }
+            }
+          }
+        ] : null
       }
     }
   }
@@ -477,6 +492,42 @@ resource memoryAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
           operator: 'GreaterThan'
           threshold: memoryAlertBytes
           timeAggregation: 'Average'
+        }
+      ]
+    }
+    actions: alertActions
+  }
+}
+
+// Tells the owner that a second instance is running and being billed. The
+// replica count is read per revision and the largest is taken, so the minute
+// or two when an old and a new revision overlap during a deployment (one
+// instance each) does not fire it.
+resource scaledOutAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (apiMaxReplicas > 1) {
+  name: 'alert-${namePrefix}-scaled-out'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'The OneBusAway API is running more than one instance. Each extra instance is billed at about 11 cents an hour while it exists.'
+    severity: 3
+    enabled: true
+    autoMitigate: true
+    scopes: [
+      api.id
+    ]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          criterionType: 'StaticThresholdCriterion'
+          name: 'replicas'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'Replicas'
+          operator: 'GreaterThan'
+          threshold: 1
+          timeAggregation: 'Maximum'
         }
       ]
     }
