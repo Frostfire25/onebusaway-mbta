@@ -32,6 +32,7 @@ param databaseServerId string
 param feedLastModified string
 param feedEndDate string
 param enableRealtimeFetchAlert bool
+param enableAvailabilityTest bool
 
 var image = '${registryLoginServer}/${apiImage}'
 
@@ -344,7 +345,8 @@ resource availabilityTest 'Microsoft.Insights/webtests@2022-06-15' = {
   properties: {
     SyntheticMonitorId: 'avail-${namePrefix}-api'
     Name: 'OneBusAway API answers with the MBTA'
-    Enabled: true
+    // A disabled test runs nowhere and is not billed.
+    Enabled: enableAvailabilityTest
     // Every 15 minutes from each of 5 locations: about one check every 3 minutes.
     Frequency: 900
     Timeout: 30
@@ -402,7 +404,8 @@ resource availabilityAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
   properties: {
     description: 'The OneBusAway API did not answer correctly from at least 3 of 5 test locations.'
     severity: 1
-    enabled: true
+    // Follows the test: with no results arriving there is nothing to judge.
+    enabled: enableAvailabilityTest
     scopes: [
       availabilityTest.id
       appInsights.id

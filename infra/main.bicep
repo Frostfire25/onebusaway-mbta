@@ -68,6 +68,9 @@ param budgetAmount int = 120
 @description('First day of the current month, for the budget period.')
 param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'
 
+@description('Run the outside availability test (5 locations every 15 minutes, about $8 a month) and its "not answering" alert. Off since 2026-11-29 to save that charge; both stay defined so they can be switched back on.')
+param enableAvailabilityTest bool = false
+
 @description('Alert when the server has not fetched the MBTA realtime feeds. Enable only after confirming those fetches appear in Application Insights.')
 param enableRealtimeFetchAlert bool = false
 
@@ -364,6 +367,7 @@ module app 'modules/app.bicep' = if (deployApp) {
     feedLastModified: feedLastModified
     feedEndDate: feedEndDate
     enableRealtimeFetchAlert: enableRealtimeFetchAlert
+    enableAvailabilityTest: enableAvailabilityTest
   }
   dependsOn: [
     acrPull

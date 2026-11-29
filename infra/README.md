@@ -118,6 +118,29 @@ az group delete --name rg-oba-mbta
   `enableRealtimeFetchAlert` can be set to `true`. It adds a second log alert,
   about $0.50 a month.
 
+## Availability test: off
+
+The outside availability test (`avail-oba-mbta-api`) and its alert
+(`alert-oba-mbta-not-answering`) were switched off on 2026-11-29 to stop the
+test's charge, about $8 a month. Both still exist, disabled, and the template
+now creates them disabled (`enableAvailabilityTest`, default `false`).
+
+While it is off, nothing checks the server from outside and no email says
+"the server is not answering". What remains: the restart alert (the container
+crashed or failed its own liveness check and was restarted), the memory alert,
+the database-health alert and the schedule alert.
+
+To switch both back on:
+
+```powershell
+$rg = az group show --name rg-oba-mbta --query id -o tsv
+az resource update --ids "$rg/providers/Microsoft.Insights/webtests/avail-oba-mbta-api" --api-version 2022-06-15 --set properties.Enabled=true
+az resource update --ids "$rg/providers/Microsoft.Insights/metricAlerts/alert-oba-mbta-not-answering" --api-version 2018-03-01 --set properties.enabled=true
+```
+
+and change the default of `enableAvailabilityTest` in `main.bicep` to `true`,
+or the next template deployment turns them off again.
+
 ## Running Deploy.ps1 again
 
 It generates a new database password each run and updates both the database
