@@ -23,7 +23,7 @@ deleted.
 | `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed 2026-11-29; what-if showed one create and every other resource ignored. |
 | `otp/Dockerfile`, `otp/otp-config.json` | Trip planner image with the MBTA graph built in. | Built, pushed and running. |
 | `scripts/Build-TripPlannerImage.ps1` | Downloads the schedule and street data and builds that image. Pushes nothing. | Run as part of the deployment, except the street-data step, whose commands were run by hand first and then copied in. |
-| `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real once. Its carrying-over of bound domains on a redeployment was fixed afterwards and has not been exercised. |
+| `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real once. Its carrying-over of bound domains on a redeployment was fixed afterwards and checked with `-WhatIf` only. |
 | `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Each of the three run against Azure. |
 | `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the local container and the one in Azure. |
 
@@ -57,8 +57,9 @@ running:
 ## Trip planner (test)
 
 OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp`, 1 vCPU
-and 2 GiB. The iPhone app (26.4.0 and later) uses it when the region is added
-with `otp-graphql-url=https://<address>/otp`.
+and 2 GiB, at `https://mbta-otp.merrimackcomputer.club`. The iPhone app
+(26.4.0 and later) uses it when the region is added with
+`otp-graphql-url=https://mbta-otp.merrimackcomputer.club/otp`.
 
 It is billed only while a replica is running: about $0.11 an hour at the
 prices read on 2026-11-27. With no requests for ten minutes it goes to sleep
@@ -84,8 +85,11 @@ To be sure it is not running, turn it off; nothing can wake it then.
   `-71.95,41.50,-70.15,42.90`. Building the graph needs about 4 GB of memory
   in Docker and takes about three minutes.
 - Azure cannot issue or renew the free certificate for a custom domain while
-  the app is Off. Bind the domain while it is on, and expect to bind it again
-  if the app has been off through a renewal.
+  the app is Off. The domain was bound by hand on 2026-11-29 (`az containerapp
+  hostname add`, then `hostname bind --validation-method CNAME`) while the app
+  was awake; the certificate runs to 2027-05-29. `Deploy-TripPlanner.ps1`
+  keeps the binding on a redeployment (checked with `-WhatIf` only). Whether
+  renewal works while the app is merely asleep is not known.
 
 ## Stop paying
 
