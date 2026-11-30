@@ -18,7 +18,7 @@ param(
     [ValidateSet('Status', 'On', 'Off')]
     [string]$State = 'Status',
     [string]$ResourceGroup = 'rg-oba-mbta',
-    [string]$AppName = 'ca-oba-mbta-otp'
+    [string]$AppName = 'ca-oba-mbta-otp-v2'
 )
 
 . (Join-Path $PSScriptRoot 'Common.ps1')

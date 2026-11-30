@@ -13,6 +13,8 @@
 param(
     [string]$ResourceGroup = 'rg-oba-mbta',
     [string]$NamePrefix = 'oba-mbta',
+    # Must match environmentSuffix in main.bicep.
+    [string]$EnvironmentSuffix = '-v2',
     # Skip the build and deploy this image, which must already be in the registry.
     [string]$Image,
     # Load the Application Insights agent. Leave it out to deploy without it.
@@ -23,7 +25,7 @@ param(
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
 $template = Join-Path (Split-Path $PSScriptRoot -Parent) 'otp.bicep'
-$appName = "ca-$NamePrefix-otp"
+$appName = "ca-$NamePrefix-otp$EnvironmentSuffix"
 $registryName = (Invoke-Az acr list --resource-group $ResourceGroup --query '[0].name' -o tsv | Out-String).Trim()
 if (-not $registryName) { throw "No container registry in $ResourceGroup. Run Deploy.ps1 first." }
 
@@ -48,6 +50,7 @@ if ($existing -eq $appName) {
 
 $parameterFile = New-ParameterFile @{
     namePrefix     = $NamePrefix
+    environmentSuffix = $EnvironmentSuffix
     image          = $Image
     revisionSuffix = 'd' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
     customDomains  = $domains

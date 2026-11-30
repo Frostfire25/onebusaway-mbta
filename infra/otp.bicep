@@ -11,6 +11,9 @@ targetScope = 'resourceGroup'
 param location string = resourceGroup().location
 param namePrefix string = 'oba-mbta'
 
+@description('Added to the names of the environment and of this app; see environmentSuffix in main.bicep.')
+param environmentSuffix string = '-v2'
+
 @description('Trip planner image in the registry, as repository:tag.')
 param image string
 
@@ -44,7 +47,7 @@ var tags = {
 }
 
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' existing = {
-  name: 'cae-${namePrefix}'
+  name: 'cae-${namePrefix}${environmentSuffix}'
 }
 
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
@@ -127,7 +130,7 @@ var agentEnv = [
 ]
 
 resource tripPlanner 'Microsoft.App/containerApps@2025-01-01' = {
-  name: 'ca-${namePrefix}-otp'
+  name: 'ca-${namePrefix}-otp${environmentSuffix}'
   location: location
   tags: tags
   identity: {

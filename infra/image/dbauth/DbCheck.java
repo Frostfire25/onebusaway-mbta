@@ -8,10 +8,10 @@ import java.sql.Statement;
 import java.util.Properties;
 
 /**
- * Signs in to the database exactly as the server does (JDBC_URL, JDBC_USER
- * and, if set, JDBC_PASSWORD) and runs one statement. The database has no
- * public endpoint, so this is how to look at it: run "oba-db-check" inside
- * the virtual network, for example as a one-off Container Apps job.
+ * Signs in to the database exactly as the server does (JDBC_URL and, if set,
+ * JDBC_USER and JDBC_PASSWORD) and runs one statement. Run "oba-db-check"
+ * anywhere the server's settings and identity are present, for example as a
+ * Container Apps job; the hourly database check does.
  *
  * The statement is the arguments joined by spaces, or DB_CHECK_SQL, or a
  * query that says who is signed in.
@@ -22,22 +22,29 @@ public final class DbCheck {
   }
 
   public static void main(String[] args) throws Exception {
+    String url = require("JDBC_URL");
     String sql = args.length > 0 ? String.join(" ", args) : System.getenv("DB_CHECK_SQL");
     if (sql == null || sql.trim().isEmpty()) {
-      sql = "select current_user, current_database(), now()";
+      sql = url.startsWith("jdbc:sqlserver:")
+          ? "select SUSER_SNAME() as login, USER_NAME() as db_user, DB_NAME() as db, SYSUTCDATETIME() as utc"
+          : "select current_user, current_database(), now()";
     }
 
+    // With identity sign-in to SQL Server there is no user name at all.
     Properties properties = new Properties();
-    properties.setProperty("user", require("JDBC_USER"));
+    String user = System.getenv("JDBC_USER");
+    if (user != null && !user.isEmpty()) {
+      properties.setProperty("user", user);
+    }
     String password = System.getenv("JDBC_PASSWORD");
     if (password != null && !password.isEmpty()) {
       properties.setProperty("password", password);
     }
     properties.setProperty("loginTimeout", "30");
 
-    try (Connection connection = DriverManager.getConnection(require("JDBC_URL"), properties);
+    try (Connection connection = DriverManager.getConnection(url, properties);
         Statement statement = connection.createStatement()) {
-      long remaining = ManagedIdentityAuthenticationPlugin.secondsUntilExpiry();
+      long remaining = ManagedIdentityToken.secondsUntilExpiry();
       if (remaining > 0) {
         System.out.println("DBCHECK token_seconds_left=" + remaining);
       }

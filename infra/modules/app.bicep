@@ -1,8 +1,10 @@
-// The API server, its daily feed check, the availability test and the alerts.
-// Deployed by main.bicep once the server image is in the registry.
+// The API server, its two scheduled checks, the availability test and the
+// alerts. Deployed by main.bicep once the server image is in the registry.
 
 param location string
 param namePrefix string
+@description('Added to the names of the app and the jobs; see environmentSuffix in main.bicep.')
+param nameSuffix string
 param tags object
 
 param environmentId string
@@ -24,14 +26,18 @@ param telemetrySamplingPercentage int
 @description('ManagedIdentity or Password; see main.bicep.')
 param dbSignIn string
 param jdbcUrl string
+@description('Empty with ManagedIdentity: the driver refuses a token together with a user name.')
 param dbUser string
 @secure()
 param dbPassword string
 
+@description('Custom domains to keep bound to the server, as the app reports them.')
+param customDomains array
+
 param appInsightsName string
 param logWorkspaceId string
 param actionGroupId string
-param databaseServerId string
+param databaseId string
 
 param feedLastModified string
 param feedEndDate string
@@ -56,7 +62,8 @@ var realtimeFeeds = '[{"tripUpdatesUrl":"https://cdn.mbta.com/realtime/TripUpdat
 // cdn.mbta.com stay at 100% because the optional realtime-fetch alert counts
 // them. Metrics and the availability test are never sampled.
 // Two attribute names are listed for each rule because the name differs
-// between agent versions; an entry that matches nothing is harmless.
+// between agent versions; an entry that matches nothing is harmless. The
+// database rule matches any database, whatever the driver calls itself.
 var agentConfig = {
   sampling: {
     percentage: telemetrySamplingPercentage
@@ -88,8 +95,8 @@ var agentConfig = {
         attributes: [
           {
             key: 'db.system'
-            value: 'postgresql'
-            matchType: 'strict'
+            value: '.+'
+            matchType: 'regexp'
           }
         ]
         percentage: 0
@@ -99,8 +106,8 @@ var agentConfig = {
         attributes: [
           {
             key: 'db.system.name'
-            value: 'postgresql'
-            matchType: 'strict'
+            value: '.+'
+            matchType: 'regexp'
           }
         ]
         percentage: 0
@@ -141,9 +148,9 @@ resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-3
 var useIdentity = dbSignIn == 'ManagedIdentity'
 
 // How the server proves who it is to the database. With the identity there is
-// nothing secret to hold: the token plugin named in jdbcUrl fetches a token
-// for the identity whose client ID is given here. With a password, the
-// password comes from a container app secret.
+// nothing secret to hold: the class named in jdbcUrl fetches a token for the
+// identity whose client ID is given here. With a password, the password comes
+// from a container app secret. The hourly database check signs in the same way.
 var dbSecrets = useIdentity ? [] : [
   {
     name: 'jdbc-password'
@@ -167,7 +174,7 @@ var dbCredentialEnv = useIdentity ? [
 // ---------------------------------------------------------------------------
 
 resource api 'Microsoft.App/containerApps@2024-03-01' = {
-  name: 'ca-${namePrefix}-api'
+  name: 'ca-${namePrefix}-api${nameSuffix}'
   location: location
   tags: tags
   identity: identity
@@ -183,6 +190,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: 8080
         transport: 'auto'
         allowInsecure: false
+        customDomains: empty(customDomains) ? null : customDomains
       }
       registries: registries
       secrets: concat(dbSecrets, [
@@ -217,7 +225,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             }
             {
               name: 'JDBC_DRIVER'
-              value: 'org.postgresql.Driver'
+              value: 'com.microsoft.sqlserver.jdbc.SQLServerDriver'
             }
             {
               name: 'JDBC_USER'
@@ -319,7 +327,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
 // ---------------------------------------------------------------------------
 
 resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
-  name: 'caj-${namePrefix}-feedcheck'
+  name: 'caj-${namePrefix}-feedcheck${nameSuffix}'
   location: location
   tags: tags
   identity: identity
@@ -362,6 +370,65 @@ resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
               value: feedEndDate
             }
           ]
+        }
+      ]
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hourly database sign-in check. Reports only; see scripts/db-check.sh.
+//
+// Signs in exactly as the server does (same image, identity, URL and
+// credentials) and reads one of the server's tables. Each run is a new
+// process with no token of its own yet, so it also shows every hour that the
+// identity can still get a token the database accepts.
+// ---------------------------------------------------------------------------
+
+resource dbCheck 'Microsoft.App/jobs@2024-03-01' = {
+  name: 'caj-${namePrefix}-dbcheck${nameSuffix}'
+  location: location
+  tags: tags
+  identity: identity
+  properties: {
+    environmentId: environmentId
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Schedule'
+      replicaTimeout: 180
+      replicaRetryLimit: 0
+      scheduleTriggerConfig: {
+        cronExpression: '5 * * * *'
+        parallelism: 1
+        replicaCompletionCount: 1
+      }
+      registries: registries
+      secrets: dbSecrets
+    }
+    template: {
+      containers: [
+        {
+          name: 'db-check'
+          image: image
+          command: [
+            '/bin/bash'
+            '-c'
+            replace(loadTextContent('../scripts/db-check.sh'), '\r', '')
+          ]
+          resources: {
+            cpu: json('0.25')
+            memory: '0.5Gi'
+          }
+          env: concat([
+            {
+              name: 'JDBC_URL'
+              value: jdbcUrl
+            }
+            {
+              name: 'JDBC_USER'
+              value: dbUser
+            }
+          ], dbCredentialEnv)
         }
       ]
     }
@@ -567,7 +634,7 @@ resource databaseHealthAlert 'Microsoft.Insights/activityLogAlerts@2020-10-01' =
     description: 'Azure reported a health change for the OneBusAway database.'
     enabled: true
     scopes: [
-      databaseServerId
+      databaseId
     ]
     condition: {
       allOf: [
@@ -583,23 +650,40 @@ resource databaseHealthAlert 'Microsoft.Insights/activityLogAlerts@2020-10-01' =
   }
 }
 
-// Reads the line the daily job prints. The made-up row from the year 2000
-// makes silence detectable: without it, no log lines would mean no result and
-// therefore no alert.
+// Reads the lines the two scheduled jobs print, and the server's own complaint
+// when it cannot get a database token. The made-up rows from the year 2000
+// make silence detectable: without them, no log lines would mean no result
+// and therefore no alert. Each row that comes out is one problem; the rule
+// below treats the schedule and the database as separate alerts, so that an
+// open schedule alert does not hide a database one.
 var feedStatusQuery = '''
-union isfuzzy=true
-  (ContainerAppConsoleLogs_CL | where Log_s has 'OBA_FEED_STATUS' | project TimeGenerated, Log_s),
-  (print TimeGenerated = datetime(2000-01-01), Log_s = 'OBA_FEED_STATUS {}')
-| summarize arg_max(TimeGenerated, Log_s)
-| extend status = parse_json(extract('OBA_FEED_STATUS (.*)$', 1, Log_s))
-| extend problem = case(
-    TimeGenerated < ago(36h), 'The daily feed check has not reported in 36 hours.',
-    tobool(status.update_available), 'The MBTA has published a new schedule feed. Run infra/scripts/Update-Bundle.ps1.',
-    toint(status.days_left) < 4, 'The schedule in the running server ends in fewer than 4 days.',
-    tobool(status.feed_reachable) == false, 'The daily feed check could not reach the MBTA feed.',
-    '')
+let feed = union isfuzzy=true
+    (ContainerAppConsoleLogs_CL | where Log_s has 'OBA_FEED_STATUS' | project TimeGenerated, Log_s),
+    (print TimeGenerated = datetime(2000-01-01), Log_s = 'OBA_FEED_STATUS {}')
+  | summarize arg_max(TimeGenerated, Log_s)
+  | extend status = parse_json(extract('OBA_FEED_STATUS (.*)$', 1, Log_s))
+  | extend area = 'schedule', problem = case(
+      TimeGenerated < ago(36h), 'The daily feed check has not reported in 36 hours.',
+      tobool(status.update_available), 'The MBTA has published a new schedule feed. Run infra/scripts/Update-Bundle.ps1.',
+      toint(status.days_left) < 4, 'The schedule in the running server ends in fewer than 4 days.',
+      tobool(status.feed_reachable) == false, 'The daily feed check could not reach the MBTA feed.',
+      '');
+let database = union isfuzzy=true
+    (ContainerAppConsoleLogs_CL | where Log_s has 'OBA_DB_STATUS' | project TimeGenerated, Log_s),
+    (print TimeGenerated = datetime(2000-01-01), Log_s = 'OBA_DB_STATUS none')
+  | summarize arg_max(TimeGenerated, Log_s)
+  | extend area = 'database', problem = case(
+      TimeGenerated < ago(3h), 'The hourly database check has not reported in 3 hours.',
+      Log_s !has 'OBA_DB_STATUS ok', 'The hourly check could not sign in to the database the way the server does.',
+      '');
+let token = union isfuzzy=true
+    (ContainerAppConsoleLogs_CL | where TimeGenerated > ago(2h) and Log_s has 'oba-dbauth: ERROR' | project TimeGenerated, Log_s),
+    (print TimeGenerated = datetime(2000-01-01), Log_s = '')
+  | summarize arg_max(TimeGenerated, Log_s)
+  | extend area = 'database', problem = iff(isnotempty(Log_s), 'The server could not get a token to sign in to its database.', '');
+union feed, database, token
 | where isnotempty(problem)
-| project TimeGenerated, problem, Log_s
+| summarize arg_max(TimeGenerated, problem, Log_s) by area
 '''
 
 resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = {
@@ -608,8 +692,8 @@ resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-prev
   tags: tags
   kind: 'LogAlert'
   properties: {
-    displayName: 'OneBusAway schedule needs attention'
-    description: 'A new MBTA feed is available, the schedule is about to run out, or the daily feed check has gone quiet.'
+    displayName: 'OneBusAway schedule or database needs attention'
+    description: 'A new MBTA feed is available, the schedule is about to run out, the server cannot sign in to its database, or one of the scheduled checks has gone quiet.'
     severity: 2
     enabled: true
     scopes: [
@@ -622,6 +706,17 @@ resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-prev
         {
           query: feedStatusQuery
           timeAggregation: 'Count'
+          // One alert for the schedule and one for the database, each with
+          // its own email when it appears and when it clears.
+          dimensions: [
+            {
+              name: 'area'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
           operator: 'GreaterThan'
           threshold: 0
           failingPeriods: {
@@ -643,6 +738,7 @@ resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-prev
   }
   dependsOn: [
     feedCheck
+    dbCheck
   ]
 }
 
@@ -692,4 +788,5 @@ resource realtimeFetchAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-p
 
 output containerAppName string = api.name
 output feedCheckJobName string = feedCheck.name
+output dbCheckJobName string = dbCheck.name
 output apiUrl string = apiUrl

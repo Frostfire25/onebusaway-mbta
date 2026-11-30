@@ -18,13 +18,16 @@
 param(
     [string]$ResourceGroup = 'rg-oba-mbta',
     [string]$NamePrefix = 'oba-mbta',
+    # Must match environmentSuffix in main.bicep.
+    [string]$EnvironmentSuffix = '-v2',
     # Rebuild and redeploy even if the running server already has this feed.
     [switch]$Force
 )
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
-$appName = "ca-$NamePrefix-api"
-$jobName = "caj-$NamePrefix-feedcheck"
+$appName = "ca-$NamePrefix-api$EnvironmentSuffix"
+$jobName = "caj-$NamePrefix-feedcheck$EnvironmentSuffix"
+$dbCheckJobName = "caj-$NamePrefix-dbcheck$EnvironmentSuffix"
 
 $app = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName
 $container = $app.properties.template.containers[0]
@@ -48,6 +51,8 @@ Invoke-Az containerapp update --resource-group $ResourceGroup --name $appName --
     --revision-suffix $suffix --set-env-vars @feedSettings | Out-Null
 Invoke-Az containerapp job update --resource-group $ResourceGroup --name $jobName --image $remoteImage `
     --set-env-vars @feedSettings | Out-Null
+# The hourly database check runs from the same image.
+Invoke-Az containerapp job update --resource-group $ResourceGroup --name $dbCheckJobName --image $remoteImage | Out-Null
 
 $apiUrl = "https://$($app.properties.configuration.ingress.fqdn)"
 $answering = Wait-ForApi -ApiUrl $apiUrl
