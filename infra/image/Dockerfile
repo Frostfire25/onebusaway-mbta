@@ -26,12 +26,17 @@ RUN mkdir -p /opt/appinsights \
  && echo "${APPINSIGHTS_AGENT_SHA256}  /opt/appinsights/applicationinsights-agent.jar" | sha256sum -c - \
  && chown -R oba_user:oba_group /opt/appinsights
 
-# Build the bundle from the feed in the build context. The feed and the
-# intermediate files gtfstidy leaves behind are removed in the same layer; the
-# server only reads the bundle itself.
+# Build the bundle from the feed in the build context. First
+# route_short_names.py gives a short name to the routes the MBTA publishes
+# without one (subway, commuter rail, ferries), so the phone apps show
+# "Orange" where they would show "Subway"; the rule lives in that file. The
+# feed and the intermediate files gtfstidy leaves behind are removed in the
+# same layer; the server only reads the bundle itself.
 RUN --mount=type=bind,source=mbta_gtfs.zip,target=/tmp/mbta_gtfs.zip \
+    --mount=type=bind,source=route_short_names.py,target=/tmp/route_short_names.py \
     mkdir -p /bundle \
  && cp /tmp/mbta_gtfs.zip /bundle/mbta_gtfs.zip \
+ && python3 /tmp/route_short_names.py /bundle/mbta_gtfs.zip \
  && GTFS_URL="" GTFS_ZIP_FILENAME=mbta_gtfs.zip /oba/build_bundle.sh \
  && rm -rf /bundle/mbta_gtfs.zip /bundle/gtfs_tidied.zip /bundle/gtfs-out \
  && test -s /bundle/TransitGraph.obj

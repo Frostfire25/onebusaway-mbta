@@ -18,10 +18,11 @@ about $2.95 a day, until the group is deleted.
 | `modules/app.bicep` | The API server, the daily feed check, the hourly database check, the availability test and the alerts. | Deployed. |
 | `image/Dockerfile` | Server image with the schedule bundle, the Application Insights agent, the SQL Server driver and the token classes built in. | Built, pushed and running. |
 | `image/dbauth/*.java` | Fetch a token for the managed identity and hand it to the JDBC driver; `oba-db-check`. | The SQL Server class and `oba-db-check` run in Azure. The PostgreSQL class ran in Azure on 2026-11-30 before its token code was moved into a shared class, and has not been run since. |
+| `image/route_short_names.py` | Gives a short name to the routes the MBTA publishes without one. The rule is in this file and nowhere else. | Run in every image build since 2026-11-30; the build fails if a new name clashes with another route's. |
 | `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run. |
 | `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | Run for real several times on 2026-11-30, with `-Image`, with and without `-DbSignIn Password`. The path that builds the image itself, and `-WhatIf`, have not been run since it was rewritten that day. |
 | `scripts/Initialize-Database.ps1` | Creates the database user the server signs in as; with `-Query`, runs one statement as you. | Run. |
-| `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and switches the server to it. | Never run. |
+| `scripts/Update-Bundle.ps1` | Builds an image from the newest feed and the current recipe, and switches the server to it. | Run for real on 2026-11-30 for a change of recipe with the same feed: no request failed during the switch. Not yet run for a new feed. |
 | `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure. | Runs in Azure. |
 | `scripts/db-check.sh` | Signs in to the database as the server does and prints a status line the same alert reads. Runs hourly in Azure. | Runs in Azure. |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
@@ -58,15 +59,67 @@ build and uses an image that is already in the registry and on this computer.
 The budget's start date is the first of the current month; if a rerun in a
 later month is refused for that reason, pass `-BudgetAmount 0`, which leaves
 the existing budget alone. This has not been tried.
-## When the MBTA publishes a new schedule
+## When the MBTA publishes a new schedule, or the image recipe changes
 
-The "schedule or database needs attention" alert emails you. Then, with Docker Desktop
-running:
+The "schedule or database needs attention" alert is meant to email you when
+a new feed is published. Then, or after changing anything in `infra/image`,
+with Docker Desktop running:
 
 ```powershell
 .\infra\scripts\Update-Bundle.ps1
 ```
 
+It builds the image, pushes it, and starts a new revision of the server; the
+old revision serves until the new one answers. If the running server already
+runs exactly this image it does nothing.
+
+Image tags look like `feed-20261127T215729Z-7bd1bf9d`: the feed's publication
+time, then a fingerprint of everything in `infra/image` except the feed. A
+new feed or a changed recipe therefore gets a new tag, and the image it
+replaces stays in the registry. To go back to one:
+
+```powershell
+az acr repository show-tags -n <registry> --repository oba-mbta-api
+az containerapp update -g rg-oba-mbta -n ca-oba-mbta-api-v2 --image <registry>.azurecr.io/oba-mbta-api:<tag>
+```
+
+Going back with the CLI has not been tried.
+
+## Route short names
+
+The phone apps label a route by its short name, and where a route has none
+they show the kind of vehicle ("Subway", "Rail", "Ferry"). The MBTA's feed
+leaves the short name empty for 27 routes: Red, Orange, Blue and Mattapan,
+the commuter rail lines, the ferries, and the CapeFLYER.
+
+`image/route_short_names.py` fills them in before the bundle is built, so no
+fork of OneBusAway is involved:
+
+- the long name without a final " Line" or " Service": "Orange",
+  "Fitchburg", "Framingham/Worcester", "Foxboro Event";
+- ferries keep their whole name: "Lynn Ferry";
+- a route that already has a short name is never touched (Green Line B, C, D
+  and E stay "B", "C", "D", "E").
+
+To change the names, edit `short_name_for()` or add a route to `OVERRIDES` in
+that file and run `Update-Bundle.ps1`. To see what a feed would get without
+changing anything:
+
+```powershell
+python infra\image\route_short_names.py infra\image\mbta_gtfs.zip --check
+```
+
+Two effects on what the API returns:
+
+- In arrivals, `routeShortName` used to carry the long name when there was
+  no short one ("Orange Line"); it is now the short name ("Orange").
+  `routeLongName` is unchanged for these.
+- Where the new short name equals the long name (the ferries and the
+  CapeFLYER), the build tool upstream uses (`gtfstidy`) empties the long name,
+  because a feed is not supposed to repeat one in the other. Those nine
+  routes now have `longName` empty; no route did before.
+
+The trip planner has its own copy of the schedule and is not changed by this.
 ## Trip planner (test)
 
 OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp-v2`, 1 vCPU

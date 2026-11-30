@@ -48,7 +48,24 @@ foreach ($field in 'feed_start_date', 'feed_end_date') {
     if ($feedInfo.$field -notmatch '^\d{8}$') { throw "feed_info.txt has no usable $field." }
 }
 
-$tag = 'feed-' + $lastModified.ToString('yyyyMMddTHHmmssZ')
+# The tag names the feed and the recipe: the second part is a fingerprint of
+# everything in infra/image except the feed itself. A change to the Dockerfile,
+# the route short-name rule or the sign-in classes therefore gives a new tag,
+# and the image it replaces stays in the registry to go back to.
+$recipeFiles = Get-ChildItem $imageDir -Recurse -File -Force | Where-Object { $_.FullName -ne $zipPath } | Sort-Object FullName
+$hasher = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $recipeText = ($recipeFiles | ForEach-Object {
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            # Line endings differ between checkouts and must not change the tag.
+            $content = [System.Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n", "`n")
+            $_.FullName.Substring($imageDir.Length).Replace('\', '/') + "`n" + $content
+        }) -join "`n"
+    $recipe = -join ($hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($recipeText)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') })
+}
+finally { $hasher.Dispose() }
+
+$tag = 'feed-' + $lastModified.ToString('yyyyMMddTHHmmssZ') + "-$recipe"
 $image = "${ImageName}:$tag"
 
 Write-Host "Building $image (feed $($feedInfo.feed_start_date) to $($feedInfo.feed_end_date))"
