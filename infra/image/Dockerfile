@@ -49,6 +49,22 @@ RUN wget -q -O /tmp/mssql-jdbc.jar \
  && install -m 644 /tmp/mssql-jdbc.jar "$CATALINA_HOME/webapps/onebusaway-transit-data-federation-webapp/WEB-INF/lib/mssql-jdbc.jar" \
  && rm /tmp/mssql-jdbc.jar
 
+# Passwordless database sign-in. A small plugin for the PostgreSQL driver that
+# fetches a Microsoft Entra token for the container app's managed identity
+# (see dbauth/ManagedIdentityAuthenticationPlugin.java), plus "oba-db-check",
+# which signs in the same way and runs one statement. The driver loads the
+# plugin only when the JDBC URL names it, so password sign-in is unaffected.
+COPY dbauth/ /tmp/dbauth/
+RUN lib="$CATALINA_HOME/webapps/ROOT/WEB-INF/lib" \
+ && mkdir /tmp/dbauth/classes \
+ && javac --release 8 -cp "$lib/postgresql.jar" -d /tmp/dbauth/classes /tmp/dbauth/*.java \
+ && jar cf /tmp/oba-mbta-dbauth.jar -C /tmp/dbauth/classes . \
+ && install -m 644 /tmp/oba-mbta-dbauth.jar "$lib/oba-mbta-dbauth.jar" \
+ && install -m 644 /tmp/oba-mbta-dbauth.jar "$CATALINA_HOME/webapps/onebusaway-transit-data-federation-webapp/WEB-INF/lib/oba-mbta-dbauth.jar" \
+ && printf '#!/bin/sh\nexec java -cp "%s/postgresql.jar:%s/oba-mbta-dbauth.jar" org.onebusaway.mbta.dbauth.DbCheck "$@"\n' "$lib" "$lib" > /usr/local/bin/oba-db-check \
+ && chmod 755 /usr/local/bin/oba-db-check \
+ && rm -rf /tmp/dbauth /tmp/oba-mbta-dbauth.jar
+
 # Which feed this image holds. The daily feed check compares these with what
 # the MBTA is currently publishing.
 ARG FEED_LAST_MODIFIED=unknown

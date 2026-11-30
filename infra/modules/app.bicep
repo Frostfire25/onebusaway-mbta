@@ -21,6 +21,8 @@ param apiMaxReplicas int
 param scaleOutRequestsPerSecond int
 param telemetrySamplingPercentage int
 
+@description('ManagedIdentity or Password; see main.bicep.')
+param dbSignIn string
 param jdbcUrl string
 param dbUser string
 @secure()
@@ -130,6 +132,36 @@ var identity = {
   }
 }
 
+// Read here rather than passed in, so that what-if can still show this
+// module's contents before the identity exists.
+resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: last(split(appIdentityId, '/'))
+}
+
+var useIdentity = dbSignIn == 'ManagedIdentity'
+
+// How the server proves who it is to the database. With the identity there is
+// nothing secret to hold: the token plugin named in jdbcUrl fetches a token
+// for the identity whose client ID is given here. With a password, the
+// password comes from a container app secret.
+var dbSecrets = useIdentity ? [] : [
+  {
+    name: 'jdbc-password'
+    value: dbPassword
+  }
+]
+var dbCredentialEnv = useIdentity ? [
+  {
+    name: 'AZURE_CLIENT_ID'
+    value: appIdentity.properties.clientId
+  }
+] : [
+  {
+    name: 'JDBC_PASSWORD'
+    secretRef: 'jdbc-password'
+  }
+]
+
 // ---------------------------------------------------------------------------
 // API server
 // ---------------------------------------------------------------------------
@@ -153,16 +185,12 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
         allowInsecure: false
       }
       registries: registries
-      secrets: [
-        {
-          name: 'jdbc-password'
-          value: dbPassword
-        }
+      secrets: concat(dbSecrets, [
         {
           name: 'appinsights-connection-string'
           value: appInsights.properties.ConnectionString
         }
-      ]
+      ])
     }
     template: {
       revisionSuffix: empty(revisionSuffix) ? null : revisionSuffix
@@ -174,7 +202,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(containerCpu)
             memory: containerMemory
           }
-          env: [
+          env: concat([
             {
               name: 'TZ'
               value: 'America/New_York'
@@ -194,10 +222,6 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
             {
               name: 'JDBC_USER'
               value: dbUser
-            }
-            {
-              name: 'JDBC_PASSWORD'
-              secretRef: 'jdbc-password'
             }
             {
               name: 'GTFS_RT_FEEDS'
@@ -228,7 +252,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'FEED_END_DATE'
               value: feedEndDate
             }
-          ]
+          ], dbCredentialEnv)
           probes: [
             {
               // The server took 141 s to answer on 1 CPU locally. This allows

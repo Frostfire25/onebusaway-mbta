@@ -175,6 +175,49 @@ agent alongside the SQL Server driver; signing in with a managed identity,
 which per Microsoft's documentation also needs the `azure-identity` library
 and its dependencies added to the image.
 
+## Database sign-in without a password (proven, not switched on)
+
+The server can sign in to PostgreSQL as the container app's managed identity
+(`id-oba-mbta-app`) with a Microsoft Entra token instead of a password:
+`dbSignIn = 'ManagedIdentity'` in `main.bicep`. **The live server uses the
+password (`dbSignIn = 'Password'`).** It ran on the identity from 00:32 to
+00:51 UTC on 2026-11-30 and was put back before a pause, because one thing
+had not yet been seen: Azure renewing the token for a server that has been up
+longer than the token's 24 hours.
+
+How it works:
+
+- `image/dbauth/ManagedIdentityAuthenticationPlugin.java` is a small class
+  the PostgreSQL driver calls whenever it opens a connection. It asks the
+  identity endpoint inside the container for a token and hands it over as the
+  password. It uses only the JDK. Each fetch writes a line starting
+  `oba-dbauth:` to the console log.
+- The database server accepts Microsoft Entra sign-in beside passwords, and
+  the identity is one of its administrators (`modules/db-entra-admin.bicep`).
+- The identity's tables live in a second database, `oba_identity`. The
+  password login's tables stay in `oba_database`. Nothing is copied between
+  them; the server recreates its tables and app keys at start.
+- `oba-db-check` in the image signs in the same way and runs one statement.
+  The manual job `caj-oba-mbta-dbcheck` (created by hand, not in the template)
+  runs it inside the virtual network; its output is in the job's console log.
+
+Tested (details in the commit message and the session notes):
+
+- On this computer, with a stand-in token service: the full server started
+  with no password; when the token was replaced and every connection closed,
+  it reconnected with the new token.
+- In Azure: a job, a temporary copy of the server, the live server and a
+  second instance added by scaling each fetched a token and signed in. No
+  request to the live server failed during either switch.
+
+Not tested: a renewal after 24 hours in Azure; `dbAllowPasswordSignIn = false`;
+deploying any of this through the template (it was applied with the CLI, and
+the template was then written to match).
+
+To resume: switch the server to the identity, leave it for more than a day
+with password sign-in still enabled, force a reconnect, and look for a second
+`oba-dbauth: fetched` line from the same instance.
+
 ## Stop paying
 
 Delete the resource group. This removes everything, including the database:
