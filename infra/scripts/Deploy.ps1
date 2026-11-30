@@ -80,10 +80,18 @@ $common = @{
     dbSignIn          = $DbSignIn
 }
 
+# The template has to repeat the database server's current sign-in mode; see
+# dbEntraOnlyNow in main.bicep. A server that does not exist yet counts as true.
+function Get-EntraOnlyNow {
+    $name = (Invoke-Az sql server list --resource-group $ResourceGroup --query '[0].name' -o tsv | Out-String).Trim()
+    if (-not $name) { return $true }
+    return (Invoke-Az sql server ad-only-auth get --resource-group $ResourceGroup --name $name --query azureAdOnlyAuthentication -o tsv | Out-String).Trim() -eq 'true'
+}
+
 if ($WhatIf) {
     # A placeholder image: enough for Azure to list what would be created.
     $parameterFile = New-ParameterFile ($common + @{
-            dbSignIn         = 'ManagedIdentity'
+            dbEntraOnlyNow   = (Get-EntraOnlyNow)
             apiImage         = 'oba-mbta-api:what-if'
             feedLastModified = 'what-if'
             feedEndDate      = '20000101'
@@ -98,14 +106,6 @@ if ($WhatIf) {
 }
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-
-# The template has to repeat the database server's current sign-in mode; see
-# dbEntraOnlyNow in main.bicep. A server that does not exist yet counts as true.
-function Get-EntraOnlyNow {
-    $name = (Invoke-Az sql server list --resource-group $ResourceGroup --query '[0].name' -o tsv | Out-String).Trim()
-    if (-not $name) { return $true }
-    return (Invoke-Az sql server ad-only-auth get --resource-group $ResourceGroup --name $name --query azureAdOnlyAuthentication -o tsv | Out-String).Trim() -eq 'true'
-}
 
 Write-Host '1/4 Deploying database, registry, monitoring and the Container Apps environment (about 5 minutes the first time)...'
 $parameterFile = New-ParameterFile ($common + @{ dbEntraOnlyNow = (Get-EntraOnlyNow) })
