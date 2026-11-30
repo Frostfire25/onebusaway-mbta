@@ -88,10 +88,20 @@ function Get-EntraOnlyNow {
     return (Invoke-Az sql server ad-only-auth get --resource-group $ResourceGroup --name $name --query azureAdOnlyAuthentication -o tsv | Out-String).Trim() -eq 'true'
 }
 
+# A redeployment replaces the ingress settings, so domains bound since the
+# last one are read from the app and passed back in.
+$domains = @()
+$existing = (Invoke-Az containerapp list --resource-group $ResourceGroup --query "[?name=='$appName'].name" -o tsv | Out-String).Trim()
+if ($existing -eq $appName) {
+    $current = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName --query 'properties.configuration.ingress.customDomains'
+    if ($current) { $domains = @($current | ForEach-Object { $_ }) }
+}
+
 if ($WhatIf) {
     # A placeholder image: enough for Azure to list what would be created.
     $parameterFile = New-ParameterFile ($common + @{
             dbEntraOnlyNow   = (Get-EntraOnlyNow)
+            apiCustomDomains = $domains
             apiImage         = 'oba-mbta-api:what-if'
             feedLastModified = 'what-if'
             feedEndDate      = '20000101'
@@ -155,15 +165,6 @@ else {
     Write-Host '3/4 Building the server image and pushing it to the registry (about 5 to 15 minutes)...'
     $build = & (Join-Path $PSScriptRoot 'Build-BundleImage.ps1')
     $image = Push-BundleImage -RegistryName $registryName -LocalImage $build.Image
-}
-
-# A redeployment replaces the ingress settings, so domains bound since the
-# last one are read from the app and passed back in.
-$domains = @()
-$existing = (Invoke-Az containerapp list --resource-group $ResourceGroup --query "[?name=='$appName'].name" -o tsv | Out-String).Trim()
-if ($existing -eq $appName) {
-    $current = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName --query 'properties.configuration.ingress.customDomains'
-    if ($current) { $domains = @($current | ForEach-Object { $_ }) }
 }
 
 Write-Host '4/4 Deploying the server, the scheduled checks, the availability test and the alerts...'

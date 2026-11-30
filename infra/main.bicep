@@ -83,8 +83,8 @@ param containerMemory string = '2Gi'
 @description('Maximum Java heap for the server. Leaves room in the container for everything outside the heap.')
 param javaMaxHeap string = '1280m'
 
-@description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB.')
-param memoryAlertBytes int = 1932735283
+@description('Working-set memory at which the memory alert fires. Default is 95% of 2 GiB: the server settles between 1,750 and 1,900 MiB within minutes of starting and stays there, so a lower line fires in normal running.')
+param memoryAlertBytes int = 2040109466
 
 @description('Most instances of the server that may run at once. 1 means it never scales out. A second instance costs about 11 cents an hour while it exists.')
 @minValue(1)
