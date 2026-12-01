@@ -26,16 +26,51 @@ RUN mkdir -p /opt/appinsights \
  && echo "${APPINSIGHTS_AGENT_SHA256}  /opt/appinsights/applicationinsights-agent.jar" | sha256sum -c - \
  && chown -R oba_user:oba_group /opt/appinsights
 
-# Build the bundle from the feed in the build context. The feed and the
-# intermediate files gtfstidy leaves behind are removed in the same layer; the
-# server only reads the bundle itself.
+# Build the bundle from the feed in the build context. First
+# route_short_names.py gives a short name to the routes the MBTA publishes
+# without one (subway, commuter rail, ferries), so the phone apps show
+# "Orange" where they would show "Subway"; the rule lives in that file. The
+# feed and the intermediate files gtfstidy leaves behind are removed in the
+# same layer; the server only reads the bundle itself.
 RUN --mount=type=bind,source=mbta_gtfs.zip,target=/tmp/mbta_gtfs.zip \
+    --mount=type=bind,source=route_short_names.py,target=/tmp/route_short_names.py \
     mkdir -p /bundle \
  && cp /tmp/mbta_gtfs.zip /bundle/mbta_gtfs.zip \
+ && python3 /tmp/route_short_names.py /bundle/mbta_gtfs.zip \
  && GTFS_URL="" GTFS_ZIP_FILENAME=mbta_gtfs.zip /oba/build_bundle.sh \
  && rm -rf /bundle/mbta_gtfs.zip /bundle/gtfs_tidied.zip /bundle/gtfs-out \
  && test -s /bundle/TransitGraph.obj
 
+# SQL Server JDBC driver, next to the MySQL and PostgreSQL drivers the image
+# already carries in each webapp. It is only used when the container is started
+# with JDBC_DRIVER=com.microsoft.sqlserver.jdbc.SQLServerDriver; nothing else
+# in the image is changed, so the other databases behave as before.
+ARG MSSQL_JDBC_VERSION=13.6.3.jre11
+ARG MSSQL_JDBC_SHA256=68d62bf746aebd53379d85d98dcf52f71c1ea959341f3e649bd15eedd43964a6
+RUN wget -q -O /tmp/mssql-jdbc.jar \
+      "https://repo1.maven.org/maven2/com/microsoft/sqlserver/mssql-jdbc/${MSSQL_JDBC_VERSION}/mssql-jdbc-${MSSQL_JDBC_VERSION}.jar" \
+ && echo "${MSSQL_JDBC_SHA256}  /tmp/mssql-jdbc.jar" | sha256sum -c - \
+ && install -m 644 /tmp/mssql-jdbc.jar "$CATALINA_HOME/webapps/ROOT/WEB-INF/lib/mssql-jdbc.jar" \
+ && install -m 644 /tmp/mssql-jdbc.jar "$CATALINA_HOME/webapps/onebusaway-transit-data-federation-webapp/WEB-INF/lib/mssql-jdbc.jar" \
+ && rm /tmp/mssql-jdbc.jar
+
+# Passwordless database sign-in. Small classes that fetch a Microsoft Entra
+# token for the container app's managed identity and hand it to the JDBC
+# driver (see dbauth/): SqlServerManagedIdentityToken for Azure SQL Database,
+# which is what infra/main.bicep deploys, and
+# ManagedIdentityAuthenticationPlugin for PostgreSQL. Plus "oba-db-check",
+# which signs in the same way and runs one statement. A driver loads its
+# class only when the JDBC URL names it, so password sign-in is unaffected.
+COPY dbauth/ /tmp/dbauth/
+RUN lib="$CATALINA_HOME/webapps/ROOT/WEB-INF/lib" \
+ && mkdir /tmp/dbauth/classes \
+ && javac --release 8 -cp "$lib/postgresql.jar:$lib/mssql-jdbc.jar" -d /tmp/dbauth/classes /tmp/dbauth/*.java \
+ && jar cf /tmp/oba-mbta-dbauth.jar -C /tmp/dbauth/classes . \
+ && install -m 644 /tmp/oba-mbta-dbauth.jar "$lib/oba-mbta-dbauth.jar" \
+ && install -m 644 /tmp/oba-mbta-dbauth.jar "$CATALINA_HOME/webapps/onebusaway-transit-data-federation-webapp/WEB-INF/lib/oba-mbta-dbauth.jar" \
+ && printf '#!/bin/sh\nexec java -cp "%s/postgresql.jar:%s/mssql-jdbc.jar:%s/oba-mbta-dbauth.jar" org.onebusaway.mbta.dbauth.DbCheck "$@"\n' "$lib" "$lib" "$lib" > /usr/local/bin/oba-db-check \
+ && chmod 755 /usr/local/bin/oba-db-check \
+ && rm -rf /tmp/dbauth /tmp/oba-mbta-dbauth.jar
 # Which feed this image holds. The daily feed check compares these with what
 # the MBTA is currently publishing.
 ARG FEED_LAST_MODIFIED=unknown
