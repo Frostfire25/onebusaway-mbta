@@ -8,7 +8,8 @@ scripts only order the steps.
 `https://mbta.merrimackcomputer.club`. First deployed on 2026-11-27; moved on
 2026-11-30 from a virtual network and PostgreSQL to no virtual network and
 Azure SQL (see "What changed on 2026-11-30"). These resources are billed,
-about $2.95 a day, until the group is deleted.
+about $3.60 a day since the server's container was enlarged on 2026-12-02
+($2.95 before), until the group is deleted.
 
 ## Files
 
@@ -19,6 +20,7 @@ about $2.95 a day, until the group is deleted.
 | `image/Dockerfile` | Server image with the schedule bundle, the Application Insights agent, the SQL Server driver and the token classes built in. | Built, pushed and running. |
 | `image/dbauth/*.java` | Fetch a token for the managed identity and hand it to the JDBC driver; `oba-db-check`. | The SQL Server class and `oba-db-check` run in Azure. The PostgreSQL class ran in Azure on 2026-11-30 before its token code was moved into a shared class, and has not been run since. |
 | `image/route_short_names.py` | Gives a short name to the routes the MBTA publishes without one. The rule is in this file and nowhere else. | Run in every image build since 2026-11-30; the build fails if a new name clashes with another route's. |
+| `image/federation-overrides.xml` | One setting added to the server's configuration: how long a subway vehicle's live record stays usable. See "Live data on the Red, Orange and Blue lines". | In the image running since 2026-12-02. Tested locally beside the previous image, then on production. |
 | `scripts/Build-BundleImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run. |
 | `scripts/Deploy.ps1` | Runs the deployment in order. `-WhatIf` creates nothing. | Run for real several times on 2026-11-30, with `-Image`, with and without `-DbSignIn Password`. The path that builds the image itself, and `-WhatIf`, have not been run since it was rewritten that day. |
 | `scripts/Initialize-Database.ps1` | Creates the database user the server signs in as; with `-Query`, runs one statement as you. | Run. |
@@ -120,6 +122,55 @@ Two effects on what the API returns:
   routes now have `longName` empty; no route did before.
 
 The trip planner has its own copy of the schedule and is not changed by this.
+## Live data on the Red, Orange and Blue lines
+
+OneBusAway uses a vehicle's live record for five minutes, except on routes
+of GTFS type 1 (subway: the Red, Orange and Blue lines), where it stops
+after 30 seconds (`_statelessAvlOffset` in `BlockLocationServiceImpl`, added
+upstream in December 2023 for New York's subway and still there). The age
+is counted from the timestamp the MBTA puts on each trip update, which is
+typically 20 to 35 seconds old when fetched, and the server fetches every 30
+seconds. So most heavy-rail trips had no live data, and the iPhone app said
+"No real-time tracking available for this route". The Green Line and
+Mattapan are type 0 and were never affected.
+
+`image/federation-overrides.xml` sets the limit to 300 seconds, the same as
+every other mode. The image build inserts it into the configuration template
+the upstream image renders at each start; no OneBusAway code is changed. To
+try another value without rebuilding, set `SUBWAY_RECORD_MAX_AGE_SECONDS` on
+the container app. From the feed's timestamps, 120 would keep about 91 to
+96% of what 300 gives.
+
+Measured on production on 2026-12-02, 20 rounds over five minutes before
+and after (arrivals in the next 30 minutes that carry a prediction):
+
+| | Before | After |
+| --- | --- | --- |
+| Park Street, Red southbound / northbound | 14% / 10% | 71% / 60% |
+| Harvard, southbound / northbound | 15% / 10% | 57% / 54% |
+| Alewife | 7% | 57% |
+| Ashmont | 11% | 91% |
+| Downtown Crossing, Orange | 14% | 100% |
+| State, Blue | 17% | 100% |
+| Bus stop 110 | 100% | 100% |
+
+- **What a longer limit costs in accuracy.** Of 514 heavy-rail arrivals
+  shown with live data afterwards, 75% agreed with the MBTA's own prediction
+  within a minute, 20% were a train's delay carried over to its next trip
+  (as OneBusAway does for buses), and 5% were one to three minutes off, all
+  resting on records about two and a half minutes old. None was shown for a
+  train the feed said had already passed.
+- **What it does not fix.** The MBTA runs some trains on trips it adds on
+  the day (`ADDED-…`, a quarter to a third of Red Line trains when measured).
+  OneBusAway takes one block per vehicle from the first trip update the feed
+  lists for it, so a train on an added trip, and often its next scheduled
+  trip, gets no live data. That needs a change in OneBusAway
+  (`GtfsRealtimeTripLibrary`); no upstream issue for either point was found
+  on 2026-12-02.
+- **Processing.** No measurable difference at rest. At 6.5 requests a second
+  aimed at rail stops, CPU went from 0.09 to 0.12 of a core, because twice
+  as many arrivals carry predictions.
+
 ## Trip planner (test)
 
 OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp-v2`, 1 vCPU
@@ -375,6 +426,35 @@ its tables and the phone apps' keys.
   95% (1,946 MiB). That leaves about 100 MiB between the alert and the limit
   at which Azure restarts the container, and the alert reads a 15-minute
   average over all instances, so it warns of a slow climb, not a sudden one.
+  Superseded on 2026-12-02 by the next three points.
+- **Size, since 2026-12-02: 1.25 vCPU and 2.5 GiB** (it was 1 vCPU and
+  2 GiB), with the memory alert at 95% of the new limit, 2,432 MiB. At list
+  prices read that day this is $98.55 for a 730-hour month against $78.84.
+  The reason is memory, not CPU, which averages about a tenth of a core. By
+  2026-12-02 the server had climbed to 1,980 MiB of its 2,048. Measured on
+  this computer with the same image, heap setting and agent: the Java heap
+  in use stays between 600 and 900 MiB, but the JVM claims more of its
+  1,280 MiB allowance under load and never gives it back, and about 700 to
+  900 MiB sits outside the heap (classes, compiled code, the garbage
+  collector, and native memory that grows when many requests arrive at
+  once). With the heap fully claimed that is about 2,200 MiB. At 2 GiB a
+  heavy load got the Java process killed; the supervisor in the container
+  restarted it and the server was away for about 100 seconds, which Azure's
+  restart count may not show. At 2.5 GiB the same load completed with no
+  failed request and peaked at 2,240 MiB.
+- **Saving the app in the Azure portal rewrote its probes.** On 2026-12-02 a
+  portal edit turned the readiness and start-up probes from HTTP checks of
+  the API into TCP checks of port 8080. The port opens about 30 seconds
+  before the server can answer, so the next change of revision sent
+  requests to a server that was not ready and one of them timed out. The
+  HTTP probes were put back the same day. After any portal edit, compare
+  `properties.template.containers[0].probes` with `modules/app.bicep`.
+- **Java metrics are on, set in the portal and not in the template**
+  (`configuration.runtime.java.enableMetrics`). They give the JVM's memory
+  by pool, threads and collections as Azure metrics. Azure runs them as an
+  extra agent in the server plus a sidecar container, which lengthened
+  start-up from about 61 to 69 to 89 seconds. Whether a template deployment
+  switches them off has not been tried.
 - A server whose schedule is older than the MBTA's current one logs an error
   for every live trip it does not know: about 2,500 lines an hour on
   2026-11-30, two days after a new feed. They stop with `Update-Bundle.ps1`.
@@ -384,7 +464,8 @@ The server normally runs one instance and may run two (`apiMaxReplicas`).
 Azure adds the second while the server receives more than 15 requests a
 second (`scaleOutRequestsPerSecond`; counted over the past 15 seconds) and
 removes it about five minutes after traffic drops. A second instance costs
-about 11 cents an hour while it exists. `alert-oba-mbta-scaled-out` emails
+about 14 cents an hour while it exists (11 before the container was enlarged
+on 2026-12-02). `alert-oba-mbta-scaled-out` emails
 when more than one instance is running, and again when it is back to one.
 
 Tested in Azure on 2026-11-29 with 22 requests a second for seven minutes,

@@ -74,24 +74,24 @@ param feedLastModified string = ''
 @description('Last service date covered by that feed, as YYYYMMDD.')
 param feedEndDate string = ''
 
-@description('vCPU for the server container. Memory must be twice this in Gi on the Consumption plan.')
-param containerCpu string = '1.0'
+@description('vCPU for the server container. Memory must be twice this in Gi on the Consumption plan. 1.0 with 2Gi was the size until 2026-12-02: with the heap at its maximum the server needs about 2,050 to 2,150 MiB, just over that limit.')
+param containerCpu string = '1.25'
 
 @description('Memory for the server container.')
-param containerMemory string = '2Gi'
+param containerMemory string = '2.5Gi'
 
-@description('Maximum Java heap for the server. Leaves room in the container for everything outside the heap.')
+@description('Maximum Java heap for the server. Leaves room in the container for everything outside the heap, which is about 700 to 800 MiB.')
 param javaMaxHeap string = '1280m'
 
-@description('Working-set memory at which the memory alert fires. Default is 95% of 2 GiB: the server settles between 1,750 and 1,900 MiB within minutes of starting and stays there, so a lower line fires in normal running.')
-param memoryAlertBytes int = 2040109466
+@description('Working-set memory at which the memory alert fires. Default is 95% of 2.5 GiB. Change it together with containerMemory.')
+param memoryAlertBytes int = 2550136832
 
-@description('Most instances of the server that may run at once. 1 means it never scales out. A second instance costs about 11 cents an hour while it exists.')
+@description('Most instances of the server that may run at once. 1 means it never scales out. A second instance costs about 14 cents an hour while it exists.')
 @minValue(1)
 @maxValue(3)
 param apiMaxReplicas int = 2
 
-@description('Requests a second, averaged over 15 seconds, above which another instance is added. A just-started instance was measured at about 60% of its CPU at this rate.')
+@description('Requests a second, averaged over 15 seconds, above which another instance is added. A just-started instance was measured at about 60% of one vCPU at this rate.')
 @minValue(1)
 param scaleOutRequestsPerSecond int = 15
 
