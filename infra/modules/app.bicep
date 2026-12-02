@@ -184,7 +184,9 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       // A new revision takes traffic only after it passes its probes; the old
-      // one keeps serving until then.
+      // one keeps serving until then. scripts/Set-MaglevSplit.ps1 changes this
+      // to Multiple while Maglev runs beside the server, and back; Deploy.ps1
+      // refuses to run in between.
       activeRevisionsMode: 'Single'
       ingress: {
         external: true
@@ -592,6 +594,18 @@ resource memoryAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
           operator: 'GreaterThan'
           threshold: memoryAlertBytes
           timeAggregation: 'Average'
+          // Each revision by itself. When Maglev runs beside the Java server
+          // (Set-MaglevSplit.ps1), an average over both revisions sits near
+          // half the Java server's figure and could never reach the threshold.
+          dimensions: [
+            {
+              name: 'RevisionName'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
         }
       ]
     }

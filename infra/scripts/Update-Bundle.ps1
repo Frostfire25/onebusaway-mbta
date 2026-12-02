@@ -36,6 +36,7 @@ $appName = "ca-$NamePrefix-api$EnvironmentSuffix"
 $jobName = "caj-$NamePrefix-feedcheck$EnvironmentSuffix"
 $dbCheckJobName = "caj-$NamePrefix-dbcheck$EnvironmentSuffix"
 
+Assert-SingleRevisionMode -ResourceGroup $ResourceGroup -AppName $appName
 $app = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName
 $container = $app.properties.template.containers[0]
 $registryLoginServer = $container.image.Split('/')[0]

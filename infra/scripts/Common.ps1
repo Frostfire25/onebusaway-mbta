@@ -86,6 +86,19 @@ function Push-BundleImage {
     return $LocalImage
 }
 
+# Maglev may be running beside the Java server as a second revision of the app
+# (Set-MaglevSplit.ps1). The app is then in multiple-revision mode, where a new
+# revision gets no traffic by itself and the app's current settings are those
+# of whichever revision is newest. Deploy.ps1 and Update-Bundle.ps1 assume
+# single-revision mode, so they stop here rather than half-work.
+function Assert-SingleRevisionMode {
+    param([string]$ResourceGroup, [string]$AppName)
+    $mode = (Invoke-Az containerapp show --resource-group $ResourceGroup --name $AppName --query properties.configuration.activeRevisionsMode -o tsv | Out-String).Trim()
+    if ($mode -ne 'Single') {
+        throw "$AppName is in multiple-revision mode: Maglev runs beside the Java server. End that first with '.\Set-MaglevSplit.ps1 -RestoreSingleMode', run this script, then start Maglev again on the same feed with Set-MaglevSplit.ps1. Nothing was changed."
+    }
+}
+
 # Waits until the API answers with the MBTA in its agency list.
 function Wait-ForApi {
     param([string]$ApiUrl, [int]$TimeoutSeconds = 900)

@@ -21,6 +21,12 @@ param(
     # Local repository name for the image.
     [string]$ImageName = 'oba-mbta-maglev',
     [string]$FeedUrl = 'https://cdn.mbta.com/MBTA_GTFS.zip',
+    # Only with a -FeedUrl that is an archived copy of an earlier feed (the
+    # MBTA lists them in https://cdn.mbta.com/archive/archived_feeds.txt): the
+    # Last-Modified the feed had when it was current, so that the tag names
+    # the feed as the Java image's tag does. The archive's own date is when it
+    # was archived.
+    [string]$FeedLastModified,
     # A Maglev image to build on in place of the one pinned in the Dockerfile.
     [string]$MaglevImage,
     # Names that build in the tag. Required with -MaglevImage.
@@ -55,6 +61,7 @@ finally { Remove-Item $headerFile -Force -ErrorAction SilentlyContinue }
 if (-not $lastModifiedLine) { throw 'The feed server sent no Last-Modified header.' }
 $null = $lastModifiedLine -match '^last-modified:\s*(.+)$'
 $lastModifiedText = $Matches[1].Trim()
+if ($FeedLastModified) { $lastModifiedText = $FeedLastModified }
 $lastModified = [DateTimeOffset]::Parse($lastModifiedText, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
 
 # feed_info.txt says which service dates the feed covers.

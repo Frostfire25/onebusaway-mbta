@@ -93,6 +93,7 @@ function Get-EntraOnlyNow {
 $domains = @()
 $existing = (Invoke-Az containerapp list --resource-group $ResourceGroup --query "[?name=='$appName'].name" -o tsv | Out-String).Trim()
 if ($existing -eq $appName) {
+    Assert-SingleRevisionMode -ResourceGroup $ResourceGroup -AppName $appName
     $current = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName --query 'properties.configuration.ingress.customDomains'
     if ($current) { $domains = @($current | ForEach-Object { $_ }) }
 }

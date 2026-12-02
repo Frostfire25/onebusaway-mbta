@@ -36,7 +36,9 @@ about $3.60 a day since the server's container was enlarged on 2026-12-02
 | `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the one in Azure. |
 | `maglev-test.bicep` | A test of Maglev, the Go rewrite of the server, as a separate container app with its own identity. References the environment and registry without changing them. | Deployed. |
 | `maglev/Dockerfile`, `maglev/config.json` | Maglev image with the short-named feed and the SQLite database built from it. | Built, pushed and running. |
-| `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run. The `-MaglevImage` option has not been run. |
+| `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run, also with `-FeedUrl` and `-FeedLastModified` for an archived feed. The `-MaglevImage` option has not been run. |
+| `modules/maglev-revision.json` | Maglev as a revision of the server's own container app: image, size, probes, always one replica. | Running since 2026-12-02. |
+| `scripts/Set-MaglevSplit.ps1` | Starts that revision and gives it a share of the server's traffic; takes the share away; stops the revision. | Run for real on 2026-12-02 against the server: starting with no traffic, 10%, back to 0, `-Remove`, starting again, `-Status`. `-RestoreSingleMode` has not been run. |
 | `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, with `-SleepAfterSeconds`, and `-Remove`. `-MinReplicas 1` has not been run. |
 | `scripts/Set-MaglevTest.ps1` | Shows whether the Maglev test is awake, asleep or off; turns it off and on. | Showing the state was run. Off and On have not been run. |
 ## See what would be created
@@ -91,6 +93,17 @@ az containerapp update -g rg-oba-mbta -n ca-oba-mbta-api-v2 --image <registry>.a
 ```
 
 Going back with the CLI has not been tried.
+
+**While Maglev runs beside the server** (see "Maglev beside the Java server")
+`Update-Bundle.ps1` and `Deploy.ps1` stop without changing anything and say
+why. The order is then: end the split, update, start the split again with a
+Maglev image built on the same feed.
+
+```powershell
+.\infra\scripts\Set-MaglevSplit.ps1 -RestoreSingleMode
+.\infra\scripts\Update-Bundle.ps1
+$m = .\infra\scripts\Build-MaglevImage.ps1          # then push it; see that section
+```
 
 ## Route short names
 
@@ -330,7 +343,9 @@ an app only as a whole, by address.
 
 - Opening an arrival whose vehicle is still on an earlier trip of its run
   gets "not found" from `arrival-and-departure-for-stop`: 42 of 75 arrivals
-  that carried a vehicle. `trip-details` answered for all 75.
+  that carried a vehicle. `trip-details` answered for all 75. Fixed upstream
+  on 2026-12-02 (OneBusAway/maglev#2317); the test app still runs the build
+  before the fix until `Deploy-MaglevTest.ps1` is run again.
 - `vehicles-for-agency/1` takes Maglev about six seconds of processor time
   for 585 vehicles, and Maglev drops any answer that takes over ten seconds
   to produce. At 0.5 vCPU it gave no answer within 60 seconds, three times.
@@ -343,6 +358,101 @@ an app only as a whole, by address.
 - It predicted 12 of 14 Red Line arrivals at Harvard where the Java server
   predicted 1 of 13, and lists every stop on the map where the Java server
   stops at a limit.
+
+## Maglev beside the Java server (traffic split)
+
+Since 2026-12-02 Maglev also runs **inside the server's own container app**,
+`ca-oba-mbta-api-v2`, as a second revision, and gets 10% of the requests to
+`mbta.merrimackcomputer.club`. The Java server gets the other 90%. This is
+real traffic: the region is in OneBusAway's public list. The test app above
+is separate and unchanged.
+
+```powershell
+.\infra\scripts\Set-MaglevSplit.ps1 -Status          # the two revisions and their shares
+.\infra\scripts\Set-MaglevSplit.ps1 -MaglevPercent 0 # ROLL BACK: Java 100%, Maglev left running
+.\infra\scripts\Set-MaglevSplit.ps1 -MaglevPercent 10
+.\infra\scripts\Set-MaglevSplit.ps1 -Remove          # Java 100% and Maglev stopped; nothing more billed for it
+.\infra\scripts\Set-MaglevSplit.ps1 -RestoreSingleMode   # -Remove, then the app as it was before the split
+```
+
+Starting it, the first time or after `-Remove`, needs a Maglev image in the
+registry that holds the same feed as the Java image:
+
+```powershell
+$m = .\infra\scripts\Build-MaglevImage.ps1
+az acr login --name <registry>
+docker tag $m.Image <registry>.azurecr.io/$($m.Image); docker push <registry>.azurecr.io/$($m.Image)
+.\infra\scripts\Set-MaglevSplit.ps1 -Image $m.Image -MaglevPercent 0    # running, no traffic
+.\infra\scripts\Set-MaglevSplit.ps1 -MaglevPercent 10
+```
+
+**How it is set up.**
+
+- The app is in multiple-revision mode and each revision's share is given
+  **by name**. A new revision of either kind gets nothing until this script
+  gives it a share.
+- The Maglev revision (`modules/maglev-revision.json`) is 0.5 vCPU and 1 GiB
+  and always has one replica, so its share of riders never waits for a start.
+  `/healthz` is its readiness probe.
+- It has the label `maglev`, which gives it an address of its own whatever
+  its share: `https://ca-oba-mbta-api-v2---maglev.<environment domain>`. The
+  script checks that address answers before giving Maglev any traffic.
+- **Same feed.** A phone gets a trip or a stop from one server and may ask
+  the other about it, and each request is drawn separately: Azure has no
+  sticky sessions with a traffic split. The script refuses a Maglev image
+  whose tag names a different feed from the Java image's. If the Java image
+  is on an older feed than the MBTA's current one, build Maglev on the
+  archived copy: find it in <https://cdn.mbta.com/archive/archived_feeds.txt>
+  and pass `-FeedUrl <archive url> -FeedLastModified "<the Java image's
+  FEED_LAST_MODIFIED>"` to `Build-MaglevImage.ps1`.
+- **Identity.** Identities belong to the app, not to a revision, so the
+  Maglev revision can ask for tokens as `id-oba-mbta-app`, the Java server's
+  user in the database. Maglev does not use it. There is no setting that
+  keeps it from one revision only. The separate test app has an identity of
+  its own for this reason.
+
+**Do not, while the split exists:**
+
+- Edit the app in the portal with "Create new revision" or "Edit and
+  deploy". The portal starts from the newest revision, which is Maglev's,
+  and a portal save has before now turned the HTTP probes into TCP checks.
+- Run `az containerapp update` on the app, for the same reason.
+- Change the revision mode to Single. Single mode serves the newest
+  revision, which is Maglev's: it would get all traffic.
+
+`Deploy.ps1` and `Update-Bundle.ps1` check for this and stop.
+
+**Cost** (prices read 2026-12-02): the Maglev revision is always on, about
+5.4 cents an hour, $39.40 a month, on top of the Java server's $98.55. With
+the database ($4.90) and the registry ($5) and after the free monthly grant
+($5.40) that is about $142.50 a month before anything billed by use.
+
+**What was seen on 2026-12-02.**
+
+- Changing the app to multiple-revision mode made Azure replace the Java
+  revision's replica: a new one was started at once and the old one served
+  until it was ready, three minutes later. No request failed. Expect the
+  same when `-RestoreSingleMode` changes the mode back.
+- Nothing else restarted the Java replica: not the new secret, the Maglev
+  revision, the label, or any change of shares.
+- A request every five seconds to the server's address, through every step:
+  212 of 212 answered, the slowest in 0.46 seconds. With the split on, 8 of
+  46 came from Maglev.
+- Roll-back took 27 seconds from the command to Java having everything.
+- The memory alert averaged over both revisions and fell from about 1,540
+  MiB to about 840, so it could no longer fire. It now reads each revision
+  by itself (`modules/app.bicep`; the live alert was changed to match).
+- `-RestoreSingleMode` has not been run. It starts a fresh copy of the Java
+  revision, because single mode serves the newest revision, and changes the
+  mode only once that copy has all traffic. At every step one Java revision
+  holds 100%.
+
+**What the 10% get that the 90% do not:** see "Known differences" above,
+except the "not found" for single arrivals, which the build used here
+(upstream `0772fd4c`) no longer has: 64 of 64 arrivals with a vehicle on
+another trip answered. Also on the server's address, one request in ten and
+without a key: `/metrics`, `/healthz` and Maglev's welcome page. And
+Application Insights records the Java server's requests only.
 
 ## Database: Azure SQL, identity sign-in only
 
@@ -639,3 +749,10 @@ generated in memory by `Deploy-MaglevTest.ps1` at each deployment and passed
 to Azure the same way. Nothing uses it; Maglev only refuses to start without
 one. To read it: `az containerapp secret show -g rg-oba-mbta -n
 ca-oba-mbta-maglev-test --secret-name maglev-protected-api-key`.
+
+While Maglev runs beside the server, the server's app holds a secret of the
+same name, generated by `Set-MaglevSplit.ps1` each time it starts a Maglev
+revision. That one is passed to `az containerapp secret set` as an argument,
+so it is briefly visible to other programs on the computer that runs the
+script. It is not in the template, so the next `Deploy.ps1` should remove it;
+that has not been tried.

@@ -20,7 +20,7 @@
 # Maglev publishes one image per commit and no usable version tags ("latest" is
 # the 0.1.1 build from February 2026), so the commit tag is pinned together
 # with its digest. To move to a newer build, change both.
-ARG MAGLEV_IMAGE=opentransitsoftwarefoundation/maglev:sha-91aa05515163fcf9972c9903260e213552706999@sha256:0125b301b0626f5ad5326df935a3733e9a2e7ececbfe7796c33d2c9a1309a2f3
+ARG MAGLEV_IMAGE=opentransitsoftwarefoundation/maglev:sha-0772fd4c52488905d888549073b7765b805a000b@sha256:823b116f32f45c9282913ea177073e339446b76cf200775144fc5badb9bfd39d
 
 # Stage 1: give the feed its short names, then run Maglev once so that it
 # imports the feed, and stop it cleanly. A clean stop folds the write-ahead log
