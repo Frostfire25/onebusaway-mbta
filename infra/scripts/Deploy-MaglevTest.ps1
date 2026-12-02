@@ -30,7 +30,7 @@ param(
     [ValidateSet(0, 1)]
     [int]$MinReplicas = 0,
     # Seconds without a request before it goes to sleep.
-    [int]$SleepAfterSeconds = 600,
+    [int]$SleepAfterSeconds = 3600,
     # Optional: the trip planner's GraphQL address, added to the phone link.
     [string]$TripPlannerUrl,
     [switch]$WhatIf,

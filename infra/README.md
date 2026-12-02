@@ -37,7 +37,7 @@ about $3.60 a day since the server's container was enlarged on 2026-12-02
 | `maglev-test.bicep` | A test of Maglev, the Go rewrite of the server, as a separate container app with its own identity. References the environment and registry without changing them. | Deployed. |
 | `maglev/Dockerfile`, `maglev/config.json` | Maglev image with the short-named feed and the SQLite database built from it. | Built, pushed and running. |
 | `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run. The `-MaglevImage` option has not been run. |
-| `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, and `-Remove`. `-MinReplicas 1` has not been run. |
+| `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, with `-SleepAfterSeconds`, and `-Remove`. `-MinReplicas 1` has not been run. |
 | `scripts/Set-MaglevTest.ps1` | Shows whether the Maglev test is awake, asleep or off; turns it off and on. | Showing the state was run. Off and On have not been run. |
 ## See what would be created
 
@@ -287,7 +287,9 @@ finds the database already matches the feed and starts in seconds. It needs
   speaks for the Java server only.
 
 **Cost** (prices read 2026-12-01). Nothing while asleep. About 5.4 cents an
-hour while awake, and it stays awake for ten minutes after the last request.
+hour while awake, and it stays awake for an hour after the last request
+(`-SleepAfterSeconds`; ten minutes at first, lengthened the same day because
+every pause then cost the phone a 50-second wait).
 Kept awake all month (`-MinReplicas 1`) it would be about $39.40.
 
 **Measured in Azure on 2026-12-02:**
