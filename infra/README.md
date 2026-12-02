@@ -449,12 +449,17 @@ its tables and the phone apps' keys.
   requests to a server that was not ready and one of them timed out. The
   HTTP probes were put back the same day. After any portal edit, compare
   `properties.template.containers[0].probes` with `modules/app.bicep`.
-- **Java metrics are on, set in the portal and not in the template**
-  (`configuration.runtime.java.enableMetrics`). They give the JVM's memory
-  by pool, threads and collections as Azure metrics. Azure runs them as an
-  extra agent in the server plus a sidecar container, which lengthened
-  start-up from about 61 to 69 to 89 seconds. Whether a template deployment
-  switches them off has not been tried.
+- **Java metrics were on for part of 2026-12-02 and are off again**
+  (`configuration.runtime.java.enableMetrics`, a portal setting that is not
+  in the template). They give the JVM's memory by pool, threads and
+  collections as Azure metrics, and were how the heap claimed in production
+  was read. Azure runs them as an extra agent in the server plus a sidecar
+  container, which lengthened start-up from about 61 to 69 to 89 seconds and
+  added very roughly 70 to 100 MiB.
+- **`MALLOC_ARENA_MAX=2`, since 2026-12-02** (`mallocArenaMax` in
+  `main.bicep`). Under the same heavy local load, memory outside the Java
+  heap levelled off at about 640 MiB with it and about 880 MiB without, at
+  the same speed.
 - A server whose schedule is older than the MBTA's current one logs an error
   for every live trip it does not know: about 2,500 lines an hour on
   2026-11-30, two days after a new feed. They stop with `Update-Bundle.ps1`.

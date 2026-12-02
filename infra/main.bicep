@@ -83,6 +83,10 @@ param containerMemory string = '2.5Gi'
 @description('Maximum Java heap for the server. Leaves room in the container for everything outside the heap, which is about 700 to 800 MiB.')
 param javaMaxHeap string = '1280m'
 
+@description('MALLOC_ARENA_MAX for the server: how many pools the C library keeps for native memory. In a local test under heavy load, 2 held memory outside the Java heap at about 640 MiB where it otherwise reached about 880.')
+@minValue(1)
+param mallocArenaMax int = 2
+
 @description('Working-set memory at which the memory alert fires. Default is 95% of 2.5 GiB. Change it together with containerMemory.')
 param memoryAlertBytes int = 2550136832
 
@@ -332,6 +336,7 @@ module app 'modules/app.bicep' = if (deployApp) {
     containerCpu: containerCpu
     containerMemory: containerMemory
     javaMaxHeap: javaMaxHeap
+    mallocArenaMax: mallocArenaMax
     memoryAlertBytes: memoryAlertBytes
     apiMaxReplicas: apiMaxReplicas
     scaleOutRequestsPerSecond: scaleOutRequestsPerSecond

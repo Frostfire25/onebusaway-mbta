@@ -18,6 +18,7 @@ param revisionSuffix string
 param containerCpu string
 param containerMemory string
 param javaMaxHeap string
+param mallocArenaMax int
 param memoryAlertBytes int
 param apiMaxReplicas int
 param scaleOutRequestsPerSecond int
@@ -260,7 +261,15 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'FEED_END_DATE'
               value: feedEndDate
             }
-          ], dbCredentialEnv)
+          ], dbCredentialEnv, [
+            {
+              // Limits how many separate pools the C library keeps for native
+              // memory. Without it, memory outside the Java heap grows each
+              // time many requests arrive at once and is not given back.
+              name: 'MALLOC_ARENA_MAX'
+              value: string(mallocArenaMax)
+            }
+          ])
           probes: [
             {
               // The server took 141 s to answer on 1 CPU locally. This allows
