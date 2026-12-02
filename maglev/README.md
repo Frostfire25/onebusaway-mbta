@@ -6,7 +6,7 @@ server that production runs. Nothing here deploys anything or touches Azure.
 
 | | Stock image | Baked image |
 | --- | --- | --- |
-| What it is | Maglev as published, with `config.mbta.json` mounted | Maglev plus the MBTA feed, the database built from it, and `image/config.json` |
+| What it is | Maglev as published, with `config.mbta.json` mounted | Maglev plus the MBTA feed, the database built from it, and `infra/maglev/config.json` |
 | Schedule | Downloads the MBTA's feed at every start and once a day | The feed in the image; a new feed means a new image |
 | Route short names ("Red", "Fitchburg") | No: the MBTA's feed has none for 27 routes | Yes, when the feed is run through `route_short_names.py` first |
 | First answer on an empty disk, 0.5 vCPU / 1 GiB | 97 to 105 s | 8 s |
@@ -36,23 +36,21 @@ answers until that is finished. Later starts reuse the database in the
 
 ## Baked image
 
-`route_short_names.py` is on the branch `frostfire25-azure-hosting-plan`, under
-`infra/image`, and is not on this branch. Run the second line from a checkout that
-has it, or skip it to bake the feed as the MBTA publishes it.
+The recipe is `infra/maglev/Dockerfile`, the image the test app in Azure runs (see
+`infra/README.md`, "Maglev (test)"). The build script downloads the MBTA's feed,
+gives it the short names from `infra/image/route_short_names.py`, and builds:
 
 ```powershell
-curl.exe -L -o maglev/image/mbta_gtfs.zip https://cdn.mbta.com/MBTA_GTFS.zip
-python infra/image/route_short_names.py maglev/image/mbta_gtfs.zip
-docker build -t maglev-trial-mbta:local maglev/image
+$build = .\infra\scripts\Build-MaglevImage.ps1
 docker run -d --name maglev-trial-baked --cpus 0.5 --memory 1g --memory-swap 1g `
   -p 127.0.0.1:4109:8080 -e TZ=America/New_York `
-  -e GTFS_PROTECTED_API_KEYS=maglev-local-trial maglev-trial-mbta:local
+  -e GTFS_PROTECTED_API_KEYS=maglev-local-trial $build.Image
 ```
 
 The build runs Maglev once to import the feed and copies the finished database into
-the image, which comes to about 770 MB. It took 51 s on this PC on mains power and
-143 s on low battery. Maglev recognises the database at start by the feed's hash and
-path and skips the import.
+the image, which comes to about 770 MB (195 MB to download). It took 51 to 65 s on
+this PC on mains power and 143 s on low battery. Maglev recognises the database at
+start by the feed's hash and path and skips the import.
 
 - <http://127.0.0.1:4109/healthz>
 - <http://127.0.0.1:4109/api/where/arrivals-and-departures-for-stop/1_70068.json?key=org.onebusaway.iphone>
@@ -67,9 +65,10 @@ path and skips the import.
   polled every 30 seconds. It accepts the same two API keys production does.
 - `docker-compose.yml`: the stock image, pinned, with a data volume and limits of
   0.5 vCPU and 1 GiB with no swap.
-- `image/Dockerfile`, `image/config.json`: the baked image. The configuration is the
-  same except that the feed is the file in the image, the port is 8080 (the port
-  production's ingress and probes use) and log lines are JSON.
+- `infra/maglev/Dockerfile`, `infra/maglev/config.json` (outside this folder): the
+  baked image. The configuration is the same except that the feed is the file in the
+  image, the port is 8080 (the port production's ingress and probes use) and log
+  lines are JSON.
 
 ## Things that are easy to get wrong
 

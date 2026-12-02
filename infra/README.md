@@ -34,6 +34,11 @@ about $3.60 a day since the server's container was enlarged on 2026-12-02
 | `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real, the last time with `-Image`. Its carrying-over of bound domains on a redeployment has been checked with `-WhatIf` only. |
 | `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Showing the state was run against the current app. Off and On were run against the first one, before the app was renamed. |
 | `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the one in Azure. |
+| `maglev-test.bicep` | A test of Maglev, the Go rewrite of the server, as a separate container app with its own identity. References the environment and registry without changing them. | Deployed. |
+| `maglev/Dockerfile`, `maglev/config.json` | Maglev image with the short-named feed and the SQLite database built from it. | Built, pushed and running. |
+| `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run. The `-MaglevImage` option has not been run. |
+| `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, and `-Remove`. `-MinReplicas 1` has not been run. |
+| `scripts/Set-MaglevTest.ps1` | Shows whether the Maglev test is awake, asleep or off; turns it off and on. | Showing the state was run. Off and On have not been run. |
 ## See what would be created
 
 ```powershell
@@ -241,6 +246,90 @@ With the agent on, tested locally against the real Application Insights:
 It becomes a reasonable thing to turn on if the trip planner ever runs all
 the time, where start-up time no longer matters. Without it, Azure's own
 request count is in the portal: `ca-oba-mbta-otp-v2`, Metrics, Requests.
+
+## Maglev (test)
+
+[Maglev](https://github.com/OneBusAway/maglev) is the OneBusAway project's
+rewrite of the API server in Go. It runs here as a second, separate server
+for trying on a phone: container app `ca-oba-mbta-maglev-test`, 0.5 vCPU and
+1 GiB, on the address Azure generates for it. The server the phones use is
+not involved, and nothing is routed to Maglev unless a phone is pointed at it.
+
+```powershell
+.\infra\scripts\Deploy-MaglevTest.ps1 -WhatIf   # shows what would change
+.\infra\scripts\Deploy-MaglevTest.ps1           # build from the newest feed, push, deploy
+.\infra\scripts\Set-MaglevTest.ps1              # Awake, Asleep or Off
+.\infra\scripts\Set-MaglevTest.ps1 -State Off   # nothing can wake it, nothing is billed
+.\infra\scripts\Deploy-MaglevTest.ps1 -Remove   # delete the app and its identity
+```
+
+The deployment prints the address and a link that adds it to the iPhone app
+as a region called "Maglev trial MBTA".
+
+**What is in it.** The image (`maglev/Dockerfile`) is the published Maglev
+build, unchanged, pinned by commit and digest, plus three things: the MBTA
+feed with the short names from `image/route_short_names.py`, the SQLite
+database Maglev builds from that feed, and `maglev/config.json`. Maglev
+finds the database already matches the feed and starts in seconds. It needs
+`cdn.mbta.com` for live data only, not to start.
+
+- **Database:** the SQLite file in the image. It does not use Azure SQL.
+- **Identity:** its own, `id-oba-mbta-maglev-test`, which may pull images
+  and nothing else. The other apps' identity can sign in to the Azure SQL
+  database, and a test of new software should not be able to.
+- **Keys:** the same two app keys the server accepts. Maglev also insists on
+  a "protected" key, which guards the listing of problem reports; each
+  deployment generates a new one into the app's secret
+  `maglev-protected-api-key`.
+- **Schedule:** the feed in the image. To move to a newer feed, or a newer
+  Maglev (change the pin in `maglev/Dockerfile`), run `Deploy-MaglevTest.ps1`
+  again. Nothing emails when its feed is out of date: the daily feed check
+  speaks for the Java server only.
+
+**Cost** (prices read 2026-12-01). Nothing while asleep. About 5.4 cents an
+hour while awake, and it stays awake for ten minutes after the last request.
+Kept awake all month (`-MinReplicas 1`) it would be about $39.40.
+
+**Measured in Azure on 2026-12-02:**
+
+- First request to a sleeping app: answered in 48 and 52 seconds (two
+  tries). Later ones in 0.2 to 0.6 seconds. Of the 48 seconds, Azure spent
+  about 18 fetching the image and creating the container, Maglev 6 starting,
+  and Azure about 20 more before it passed the waiting request on.
+- A new deployment: Maglev was listening 20 seconds after Azure scheduled
+  the replica.
+- At rest: 160 to 180 MiB of memory by Azure's working-set figure, and 0.003
+  of a core. While answering about 190 test requests in two minutes: at most
+  0.06 of a core.
+- Logs: one line per request, including the health check every five
+  seconds, which comes to about 0.5 MB an hour while awake.
+
+**What wakes it.** Any request to its address, and also reading its logs
+with `az containerapp logs show`, which requests the address first. To read
+the logs of a sleeping app without waking it, query
+`ContainerAppConsoleLogs_CL` in the Log Analytics workspace.
+
+**Open to anyone without a key**, unlike the Java server: `/healthz`, a
+welcome page at `/`, and `/metrics`, which shows how many requests each API
+call has had and how long they took. It holds no keys and nothing about who
+asked. Maglev has no setting to turn it off, and Container Apps can restrict
+an app only as a whole, by address.
+
+**Known differences from the Java server**, measured against it on
+2026-12-02:
+
+- Opening an arrival whose vehicle is still on an earlier trip of its run
+  gets "not found" from `arrival-and-departure-for-stop`: 42 of 75 arrivals
+  that carried a vehicle. `trip-details` answered for all 75.
+- `vehicles-for-agency/1` gave no answer within 60 seconds, three times;
+  the Java server answers in about a second. Maglev drops any answer that
+  takes over ten seconds to produce. The iPhone app does not use this call:
+  its vehicle map reads `vehicle-positions-for-agency`, which worked.
+- Problem reports sent from the app are stored inside the container and are
+  gone each time it sleeps.
+- It predicted 12 of 14 Red Line arrivals at Harvard where the Java server
+  predicted 1 of 13, and lists every stop on the map where the Java server
+  stops at a limit.
 
 ## Database: Azure SQL, identity sign-in only
 
@@ -531,3 +620,9 @@ Only with `-DbSignIn Password` does `Deploy.ps1` generate a database password,
 in memory, and pass it to Azure through temporary files that it deletes. It
 then exists in the database server and in the container app's secret
 `jdbc-password`, until `Deploy.ps1` is run without `-DbSignIn`.
+
+The Maglev test app has one secret of its own, `maglev-protected-api-key`,
+generated in memory by `Deploy-MaglevTest.ps1` at each deployment and passed
+to Azure the same way. Nothing uses it; Maglev only refuses to start without
+one. To read it: `az containerapp secret show -g rg-oba-mbta -n
+ca-oba-mbta-maglev-test --secret-name maglev-protected-api-key`.
