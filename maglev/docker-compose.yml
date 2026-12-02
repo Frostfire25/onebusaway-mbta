@@ -5,7 +5,7 @@ name: maglev-trial
 services:
   maglev:
     # Pinned to the commit that was tested. "latest" on Docker Hub is the February 0.1.1 build.
-    image: opentransitsoftwarefoundation/maglev:sha-b6cfcb9f90ff4ded632b2c952d53ef0fd37a1aa4
+    image: opentransitsoftwarefoundation/maglev:sha-e3336f38f84ed7b9661dacf059160021959c841c
     container_name: maglev-trial
     ports:
       # Maglev listens on 4000 inside the container. 4100 on this PC, because
