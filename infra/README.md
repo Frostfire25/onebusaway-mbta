@@ -251,8 +251,8 @@ request count is in the portal: `ca-oba-mbta-otp-v2`, Metrics, Requests.
 
 [Maglev](https://github.com/OneBusAway/maglev) is the OneBusAway project's
 rewrite of the API server in Go. It runs here as a second, separate server
-for trying on a phone: container app `ca-oba-mbta-maglev-test`, 0.5 vCPU and
-1 GiB, on the address Azure generates for it. The server the phones use is
+for trying on a phone: container app `ca-oba-mbta-maglev-test`, 0.75 vCPU and
+1.5 GiB, on the address Azure generates for it. The server the phones use is
 not involved, and nothing is routed to Maglev unless a phone is pointed at it.
 
 ```powershell
@@ -286,23 +286,31 @@ finds the database already matches the feed and starts in seconds. It needs
   again. Nothing emails when its feed is out of date: the daily feed check
   speaks for the Java server only.
 
-**Cost** (prices read 2026-12-01). Nothing while asleep. About 5.4 cents an
+**Cost** (prices read 2026-12-02). Nothing while asleep. About 8.1 cents an
 hour while awake, and it stays awake for an hour after the last request
 (`-SleepAfterSeconds`; ten minutes at first, lengthened the same day because
 every pause then cost the phone a 50-second wait).
-Kept awake all month (`-MinReplicas 1`) it would be about $39.40.
+Kept awake all month (`-MinReplicas 1`) it would be about $59.10.
 
-**Measured in Azure on 2026-12-02:**
+**Size.** It began at 0.5 vCPU and 1 GiB (5.4 cents an hour, $39.40 a month
+kept awake) and was moved up one step the same day. Nothing the iPhone app
+does needed the step: memory and processor use at rest were far below the
+smaller size too. What changed is under "Measured" and "Known differences".
+`-Cpu 0.5` goes back.
+
+**Measured in Azure on 2026-12-02**, at 0.5 vCPU unless marked:
 
 - First request to a sleeping app: answered in 48 and 52 seconds (two
   tries). Later ones in 0.2 to 0.6 seconds. Of the 48 seconds, Azure spent
   about 18 fetching the image and creating the container, Maglev 6 starting,
   and Azure about 20 more before it passed the waiting request on.
 - A new deployment: Maglev was listening 20 seconds after Azure scheduled
-  the replica.
+  the replica. At 0.75 vCPU: 18 seconds, of which Maglev starting took 2
+  instead of 6. The wait for a sleeping app was not measured again.
 - At rest: 160 to 180 MiB of memory by Azure's working-set figure, and 0.003
   of a core. While answering about 190 test requests in two minutes: at most
-  0.06 of a core.
+  0.06 of a core. At 0.75 vCPU at rest: 151 to 168 MiB, and 0.31 GiB at
+  most, while answering `vehicles-for-agency`.
 - Logs: one line per request, including the health check every five
   seconds, which comes to about 0.5 MB an hour while awake.
 
@@ -323,10 +331,13 @@ an app only as a whole, by address.
 - Opening an arrival whose vehicle is still on an earlier trip of its run
   gets "not found" from `arrival-and-departure-for-stop`: 42 of 75 arrivals
   that carried a vehicle. `trip-details` answered for all 75.
-- `vehicles-for-agency/1` gave no answer within 60 seconds, three times;
-  the Java server answers in about a second. Maglev drops any answer that
-  takes over ten seconds to produce. The iPhone app does not use this call:
-  its vehicle map reads `vehicle-positions-for-agency`, which worked.
+- `vehicles-for-agency/1` takes Maglev about six seconds of processor time
+  for 585 vehicles, and Maglev drops any answer that takes over ten seconds
+  to produce. At 0.5 vCPU it gave no answer within 60 seconds, three times.
+  At 0.75 vCPU it answered in about 8 seconds, three times, and two requests
+  at once both got no answer. The Java server answers in about a second.
+  The iPhone app does not use this call: its vehicle map reads
+  `vehicle-positions-for-agency`, which answered in 0.3 seconds.
 - Problem reports sent from the app are stored inside the container and are
   gone each time it sleeps.
 - It predicted 12 of 14 Red Line arrivals at Harvard where the Java server

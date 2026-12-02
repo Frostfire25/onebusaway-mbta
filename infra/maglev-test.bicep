@@ -25,9 +25,9 @@ param image string = ''
 @description('Optional suffix for the new revision.')
 param revisionSuffix string = ''
 
-@description('0.5 vCPU and 1 GiB is the smallest size that served well in local tests. Memory must be twice the vCPU in Gi on the Consumption plan.')
-param containerCpu string = '0.5'
-param containerMemory string = '1Gi'
+@description('One size above the smallest that served well in tests, which was 0.5 vCPU and 1 GiB. On the Consumption plan the vCPU goes in steps of 0.25 and the memory must be twice it in Gi.')
+param containerCpu string = '0.75'
+param containerMemory string = '1.5Gi'
 
 @description('0 lets it sleep when unused and bills nothing then. 1 keeps one instance running all the time.')
 @allowed([

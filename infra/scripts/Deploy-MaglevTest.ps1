@@ -16,6 +16,7 @@
   .\Deploy-MaglevTest.ps1
   .\Deploy-MaglevTest.ps1 -Image oba-mbta-maglev:feed-20261201T203336Z-91aa055-fbeab8ce   # an image already in the registry
   .\Deploy-MaglevTest.ps1 -MinReplicas 1   # keep one instance running all the time (billed all the time)
+  .\Deploy-MaglevTest.ps1 -Cpu 0.5     # a different size; memory follows at 2 GiB per vCPU
   .\Deploy-MaglevTest.ps1 -Remove      # delete the app and its identity
 #>
 [CmdletBinding()]
@@ -31,6 +32,9 @@ param(
     [int]$MinReplicas = 0,
     # Seconds without a request before it goes to sleep.
     [int]$SleepAfterSeconds = 3600,
+    # vCPU. The Consumption plan fixes the memory at 2 GiB per vCPU.
+    [ValidateSet('0.25', '0.5', '0.75', '1')]
+    [string]$Cpu = '0.75',
     # Optional: the trip planner's GraphQL address, added to the phone link.
     [string]$TripPlannerUrl,
     [switch]$WhatIf,
@@ -102,6 +106,8 @@ $parameterFile = New-ParameterFile @{
     revisionSuffix    = 'd' + $stamp
     minReplicas       = $MinReplicas
     sleepAfterSeconds = $SleepAfterSeconds
+    containerCpu      = $Cpu
+    containerMemory   = @{ '0.25' = '0.5Gi'; '0.5' = '1Gi'; '0.75' = '1.5Gi'; '1' = '2Gi' }[$Cpu]
     protectedApiKey   = if ($WhatIf) { 'what-if' } else { New-RandomPassword -Length 40 }
 }
 try {
@@ -123,6 +129,7 @@ $answering = Wait-ForApi -ApiUrl $url -TimeoutSeconds 300
     Answering   = $answering
     Image       = $Image
     MinReplicas = $MinReplicas
+    Cpu         = $Cpu
     # Adds it to the OneBusAway iPhone app as a region of its own. The name is
     # deliberately unlike the one Deploy.ps1 gives the real server.
     PhoneLink   = 'onebusaway://add-region?name=' + [uri]::EscapeDataString('Maglev trial MBTA') + '&oba-url=' + [uri]::EscapeDataString($url) +
