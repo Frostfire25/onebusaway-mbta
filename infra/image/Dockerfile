@@ -71,6 +71,16 @@ RUN lib="$CATALINA_HOME/webapps/ROOT/WEB-INF/lib" \
  && printf '#!/bin/sh\nexec java -cp "%s/postgresql.jar:%s/mssql-jdbc.jar:%s/oba-mbta-dbauth.jar" org.onebusaway.mbta.dbauth.DbCheck "$@"\n' "$lib" "$lib" "$lib" > /usr/local/bin/oba-db-check \
  && chmod 755 /usr/local/bin/oba-db-check \
  && rm -rf /tmp/dbauth /tmp/oba-mbta-dbauth.jar
+
+# Live data for the Red, Orange and Blue lines. The upstream image does not
+# expose the setting that decides how long a subway vehicle's record stays
+# usable, so federation-overrides.xml (which explains it) is inserted into the
+# template bootstrap.sh renders at every start. The build fails if the
+# template no longer has exactly one closing tag to insert before.
+RUN --mount=type=bind,source=federation-overrides.xml,target=/tmp/federation-overrides.xml \
+    python3 -c "p = '/oba/config/onebusaway-transit-data-federation-webapp-data-sources.xml.hbs'; s = open(p).read(); assert s.count('</beans>') == 1, p; open(p, 'w').write(s.replace('</beans>', open('/tmp/federation-overrides.xml').read() + '</beans>'))" \
+ && grep -q 'blockLocationServiceImpl.statelessAvlOffset' /oba/config/onebusaway-transit-data-federation-webapp-data-sources.xml.hbs
+
 # Which feed this image holds. The daily feed check compares these with what
 # the MBTA is currently publishing.
 ARG FEED_LAST_MODIFIED=unknown
