@@ -24,8 +24,11 @@ param revisionSuffix string = ''
 param containerCpu string = '1.0'
 param containerMemory string = '2Gi'
 
-@description('Maximum Java heap. The loaded graph needs about 1 GB of it.')
+@description('Maximum Java heap. The loaded graph needs about 0.9 GB of it.')
 param javaMaxHeap string = '1400m'
+
+@description('Java memory settings chosen for a quick start, measured at 1 vCPU; see "Start-up and memory" in the README. Without them, reading the bike share feed added four to five seconds to start-up in local tests.')
+param javaStartOptions string = '-Xmn220m -XX:MetaspaceSize=128m'
 
 @description('Seconds without a request before the trip planner goes to sleep.')
 @minValue(60)
@@ -177,7 +180,7 @@ resource tripPlanner 'Microsoft.App/containerApps@2025-01-01' = {
           env: concat([
             {
               name: 'JAVA_TOOL_OPTIONS'
-              value: '-Xmx${javaMaxHeap}${enableAppInsights ? ' -javaagent:/opt/appinsights/applicationinsights-agent.jar' : ''}'
+              value: '-Xmx${javaMaxHeap} ${javaStartOptions}${enableAppInsights ? ' -javaagent:/opt/appinsights/applicationinsights-agent.jar' : ''}'
             }
             {
               name: 'TZ'
