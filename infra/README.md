@@ -29,11 +29,12 @@ about $3.60 a day since the server's container was enlarged on 2026-12-02
 | `scripts/db-check.sh` | Signs in to the database as the server does and prints a status line the same alert reads. Runs hourly in Azure. | Runs in Azure. |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
 | `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed. |
-| `otp/Dockerfile`, `otp/otp-config.json` | Trip planner image with the MBTA graph built in. | Built, pushed and running. |
-| `scripts/Build-TripPlannerImage.ps1` | Downloads the schedule and street data and builds that image. Pushes nothing. | Run as part of the first deployment, except the street-data step, whose commands were run by hand first and then copied in. |
-| `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real, the last time with `-Image`. Its carrying-over of bound domains on a redeployment has been checked with `-WhatIf` only. |
+| `otp/Dockerfile`, `otp/otp-config.json`, `otp/router-config.json` | Trip planner image with the MBTA graph built in. `router-config.json` names the bike share feed the trip planner reads while it runs. | Built, pushed and running. |
+| `scripts/Build-TripPlannerImage.ps1` | Downloads the schedule and street data and builds that image; with `-GraphFromImage`, reuses the graph of an earlier image instead. Pushes nothing. | The full build ran as part of the first deployment, except the street-data step, whose commands were run by hand first and then copied in. `-GraphFromImage` was run on 2026-12-03 and gave the image now deployed. |
+| `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real, the last time on 2026-12-03 with `-Image`; the bound domain and its certificate were carried over. |
 | `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Showing the state was run against the current app. Off and On were run against the first one, before the app was renamed. |
-| `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the one in Azure. |
+| `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends, in any of the app's modes, or lists bike share stations as the app's map does. | Run against the one in Azure. |
+| `scripts/Get-TripPlannerWakes.ps1` | Lists the trip planner's recent wakes from Azure's logs, with how long Azure and the trip planner each took. Wakes nothing. | Run on 2026-12-03. |
 ## See what would be created
 
 ```powershell
@@ -174,17 +175,29 @@ and after (arrivals in the next 30 minutes that carry a prediction):
 ## Trip planner (test)
 
 OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp-v2`, 1 vCPU
-and 2 GiB, at `https://mbta-otp.merrimackcomputer.club`. The iPhone app
+and 2 GiB, at `https://mbta-otp.merrimackcomputer.club`. It plans transit,
+walking and, since 2026-12-03, Bluebikes bike share. The iPhone app
 (26.4.0 and later) uses it when the region is added with
 `otp-graphql-url=https://mbta-otp.merrimackcomputer.club/otp`.
 
 It is billed only while a replica is running: about $0.11 an hour at the
-prices read on 2026-11-27. With no requests for ten minutes it goes to sleep
-(zero replicas, nothing billed) and the next request wakes it. Measured in
-Azure on 2026-11-29: a request that wakes it is answered in about 50 seconds,
-later ones in about a second (41 seconds on 2026-11-30, in the environment
-without a virtual network). The app gives up after 60 seconds, so if the
-first trip plan fails, try again.
+prices read on 2026-11-27 (the same on 2026-12-03). With no requests for ten
+minutes it goes to sleep (zero replicas, nothing billed) and the next request
+wakes it. The app gives up after 60 seconds, so if the first trip plan fails,
+try again. What a wake consists of, from Azure's logs for 2026-12-02 and -03
+(`Get-TripPlannerWakes.ps1` lists the first two parts for every wake):
+
+| Part | Usual | Slow case |
+| --- | --- | --- |
+| Azure places and starts the container | 17 to 25 s | about 40 s: 4 of 26 wakes before bike share, 2 of 4 after |
+| The trip planner loads (first log line to web server running) | 13 to 17 s: 15.7 s on average over 26 wakes before bike share, 16.0 s over 4 after | |
+| Azure sees it ready and passes the waiting request on; first plan | 6 to 16 s | |
+
+Whole wakes timed from this computer: 50 s (2026-11-29), 41 s (2026-11-30)
+and 35 s (2026-12-03) before bike share; with bike share on 2026-12-03, 44 s
+and 52 s when Azure started the container at its usual speed, 64 s and 66 s
+when it took the slow path. Those are too few to say whether the whole wake
+changed; the part the trip planner itself controls did not.
 
 Anything on the internet that requests the address wakes it for ten minutes.
 On 2026-11-29 that happened constantly: over two hours it slept for about
@@ -202,15 +215,98 @@ log, or run `Set-TripPlanner.ps1`.
 .\infra\scripts\Set-TripPlanner.ps1 -State Off
 .\infra\scripts\Set-TripPlanner.ps1 -State On    # starts it and waits until it answers
 .\infra\scripts\Deploy-TripPlanner.ps1           # rebuild from the newest schedule and redeploy
+.\infra\scripts\Deploy-TripPlanner.ps1 -GraphFromImage oba-mbta-otp:<tag>   # new configuration, same schedule
+.\infra\scripts\Deploy-TripPlanner.ps1 -Image oba-mbta-otp:<tag>            # go back to an image in the registry
 ```
 
 - The graph holds the schedule that was current when the image was built.
   After the schedule's end date the planner finds no transit; rebuild then.
-- It plans from the schedule only. Live delays are not fed to it.
+  The image running since 2026-12-03 holds the feed of 2026-11-27 (to
+  2026-12-12), taken over from the image before it with `-GraphFromImage`.
+- Transit is planned from the schedule only. Live delays are not fed to it.
 - Street data covers Massachusetts and Rhode Island inside the box
   `-71.95,41.50,-70.15,42.90`. Building the graph needs about 4 GB of memory
   in Docker and takes about three minutes.
+- Image tags are `feed-<when the feed was published>-<fingerprint>`; the
+  fingerprint is of `otp/Dockerfile` and the two configuration files, so a
+  configuration change gives a new tag and the old image stays to go back to.
 - Its custom domain is described under "Custom domains".
+
+### Bike share
+
+Since 2026-12-03 the trip planner reads the Bluebikes station feed
+(`otp/router-config.json`): the list of stations with the bikes and free
+docks at each, in the GBFS 2.3 format, from
+`https://gbfs.bluebikes.com/gbfs/2.3/gbfs.json`. It reads it once at start
+and then once a minute while it is awake; nothing is read while it sleeps.
+The graph knows nothing about bike share, so the feed can be changed or
+removed with a new image and no new graph.
+
+With it the trip planner offers a rented bike between two stations (pick-up
+only where a bike is available, drop-off only where a dock is free, as the
+feed stands at the moment of planning, also for a trip planned for later)
+and answers the station query behind the app's Bikes map layer. Checked on
+2026-12-03 with the requests OTPKit 0.17.0 sends:
+
+```powershell
+.\infra\scripts\Test-TripPlanner.ps1 -BaseUrl https://mbta-otp.merrimackcomputer.club -Mode BikeRental
+.\infra\scripts\Test-TripPlanner.ps1 -BaseUrl https://mbta-otp.merrimackcomputer.club -Mode TransitBikeRental
+.\infra\scripts\Test-TripPlanner.ps1 -BaseUrl https://mbta-otp.merrimackcomputer.club -Rentals
+```
+
+- **The app shows it only in a region marked for it.** The flag is
+  `supportsOtpGraphqlBikeshare` in the region list, false for the public
+  "Boston" entry. For a phone, add a region with a link ending in
+  `&otp-graphql-bikeshare=true`:
+  `onebusaway://add-region?name=MBTA%20bike%20share%20test&oba-url=https%3A%2F%2Fmbta.merrimackcomputer.club&otp-graphql-url=https%3A%2F%2Fmbta-otp.merrimackcomputer.club%2Fotp&otp-graphql-bikeshare=true`
+- **In such a region the map wakes the trip planner.** The app's Bikes layer
+  is on by default and asks for stations whenever the map is zoomed in to a
+  few kilometres or closer, whether or not a trip is being planned. Each
+  request keeps the trip planner awake, and billed, for ten minutes.
+- **If the feed cannot be reached at start,** the trip planner starts anyway
+  and plans transit and walking; bike share stays off until its next start
+  (the next wake). A feed address that does not answer at all delays that
+  start by five seconds. Tested locally.
+- **Network name.** Stations carry the feed's own system id, `lyft_bos`, of
+  which the app shows the first word, "Lyft". `"network"` in
+  `router-config.json` would replace it; see the trademark term below first.
+- **Terms.** The feed is under the
+  [Bluebikes Data License Agreement](https://bluebikes.com/data-license-agreement)
+  (read 2026-12-03): use in a product or service is allowed, free of charge.
+  Not allowed: offering the data as a data set of its own, reaching it other
+  than through the published feed, implying endorsement by Bluebikes or the
+  municipalities, or using their names and logos as branding without written
+  permission. The licence can be withdrawn and the feed changed at any time.
+
+### Start-up and memory
+
+`otp.bicep` starts Java with `-Xmx1400m -Xmn220m -XX:MetaspaceSize=128m`. The
+last two were added with bike share. The loaded graph fills about 870 MB of
+the heap, and with Java's defaults that left so little spare that reading
+the feed at start forced two extra pauses of about two seconds each. The two
+settings give that part of the heap more room and stop Java treating newly
+loaded code as a reason to pause. Measured on this computer on 2026-12-03 at
+1 CPU and 2 GiB, four runs each:
+
+| | Start until healthy | Start until the first plan is answered |
+| --- | --- | --- |
+| Image before bike share, `-Xmx1400m` only | 20.8 s | 27.1 s |
+| Bike share, `-Xmx1400m` only | 26.4 s (two runs) | not measured |
+| Bike share, with the two settings | 19.7 s | 23.9 s |
+
+Memory with bike share stayed between 1.36 and 1.58 GiB of the 2 GiB through
+60 trip plans in all four modes, four at a time, with none failing. A rented
+bike plan took about twice as long as a transit one (1.4 s against 0.7 s in
+the middle of that run).
+
+Larger containers, bike share without the two settings: 1.25 vCPU and
+2.5 GiB started no faster (26 s); 1.5 vCPU and 3 GiB took 20 s; 2 vCPU and
+4 GiB took 15 s. None was tried in Azure.
+
+In Azure the trip planner's own start did not change: 15.7 s on average
+before, 16.0 s after (the table at the top of this section). It still goes
+to sleep: the minute-by-minute feed reading is outgoing and does not count
+as a request. Seen four times on 2026-12-03.
 ### Application Insights for the trip planner: available, off
 
 The image carries the same Application Insights agent as the API server, and
@@ -368,7 +464,7 @@ two left for seven hours had failed.
 `Deploy.ps1` and `Deploy-TripPlanner.ps1` read the bound domains from the
 running app and pass them back, so a redeployment keeps them. For the server
 that was exercised three times on 2026-11-30 (before its certificate was
-bound); for the trip planner with `-WhatIf` only.
+bound); for the trip planner once, on 2026-12-03, with its certificate bound.
 
 Azure renews the certificates itself. Whether that works for the trip
 planner while it is asleep or Off is not known.

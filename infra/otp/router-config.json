@@ -1,0 +1,11 @@
+{
+  "updaters": [
+    {
+      "type": "vehicle-rental",
+      "sourceType": "gbfs",
+      "url": "https://gbfs.bluebikes.com/gbfs/2.3/gbfs.json",
+      "language": "en",
+      "frequency": "1m"
+    }
+  ]
+}

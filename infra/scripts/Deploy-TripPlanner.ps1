@@ -6,7 +6,8 @@
 .EXAMPLE
   .\Deploy-TripPlanner.ps1 -WhatIf      # shows what would change, creates nothing
   .\Deploy-TripPlanner.ps1
-  .\Deploy-TripPlanner.ps1 -Image oba-mbta-otp:feed-20261127T211436Z   # redeploy an image already in the registry
+  .\Deploy-TripPlanner.ps1 -GraphFromImage oba-mbta-otp:feed-20261127T215729Z   # new configuration, same schedule
+  .\Deploy-TripPlanner.ps1 -Image oba-mbta-otp:feed-20261127T215729Z   # redeploy an image already in the registry
   .\Deploy-TripPlanner.ps1 -AppInsights   # also record requests in Application Insights (slow wake-up; see README)
 #>
 [CmdletBinding()]
@@ -17,6 +18,8 @@ param(
     [string]$EnvironmentSuffix = '-v2',
     # Skip the build and deploy this image, which must already be in the registry.
     [string]$Image,
+    # Build with the graph of this earlier image instead of the newest schedule.
+    [string]$GraphFromImage,
     # Load the Application Insights agent. Leave it out to deploy without it.
     [switch]$AppInsights,
     [switch]$WhatIf
@@ -34,7 +37,9 @@ if (-not $Image) {
         $Image = 'oba-mbta-otp:what-if'
     }
     else {
-        $build = & (Join-Path $PSScriptRoot 'Build-TripPlannerImage.ps1')
+        $buildArguments = @{}
+        if ($GraphFromImage) { $buildArguments.GraphFromImage = $GraphFromImage }
+        $build = & (Join-Path $PSScriptRoot 'Build-TripPlannerImage.ps1') @buildArguments
         $Image = Push-BundleImage -RegistryName $registryName -LocalImage $build.Image
     }
 }
