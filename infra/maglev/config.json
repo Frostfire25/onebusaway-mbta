@@ -15,9 +15,15 @@
   "gtfs-static-feeds": [
     {
       "id": "mbta",
-      "url": "/app/feed/mbta_gtfs.zip",
+      "url": "https://cdn.mbta.com/MBTA_GTFS.zip",
       "default-agency-id": "1",
-      "enable-gtfs-tidy": false
+      "enable-gtfs-tidy": false,
+      "route-short-name-fallback": {
+        "strip-suffixes": [
+          " Line",
+          " Service"
+        ]
+      }
     }
   ],
   "gtfs-rt-feeds": [
