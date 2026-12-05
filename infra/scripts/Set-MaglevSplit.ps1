@@ -50,7 +50,8 @@ param(
     # Maglev image in the registry, as repository:tag (Build-MaglevImage.ps1,
     # then push). Needed the first time; later, only to change the image.
     [string]$Image,
-    # vCPU for the Maglev revision. Memory follows at 2 GiB per vCPU.
+    # vCPU for the Maglev revision. Memory follows at 2 GiB per vCPU. A
+    # running revision keeps its size unless this is given.
     [ValidateSet('0.25', '0.5', '0.75', '1')]
     [string]$Cpu = '0.5',
     # Start Maglev although its image holds a different feed from the Java
@@ -253,7 +254,8 @@ if ($newKeys) {
 
 $memory = @{ '0.25' = '0.5Gi'; '0.5' = '1Gi'; '0.75' = '1.5Gi'; '1' = '2Gi' }[$Cpu]
 $sameAsRunning = -not $newKeys -and $maglev -and $maglev.properties.template.containers[0].image -eq $wanted -and
-    [double]::Parse([string]$maglev.properties.template.containers[0].resources.cpu, [Globalization.CultureInfo]::InvariantCulture) -eq [double]::Parse($Cpu, [Globalization.CultureInfo]::InvariantCulture)
+    (-not $PSBoundParameters.ContainsKey('Cpu') -or
+    [double]::Parse([string]$maglev.properties.template.containers[0].resources.cpu, [Globalization.CultureInfo]::InvariantCulture) -eq [double]::Parse($Cpu, [Globalization.CultureInfo]::InvariantCulture))
 if (-not $sameAsRunning) {
     $suffix = 'g' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
     $new = "$appName--$suffix"
@@ -284,10 +286,10 @@ if (-not $sameAsRunning) {
         Invoke-Az containerapp revision label remove --resource-group $ResourceGroup --name $appName --label $label | Out-Null
     }
     Invoke-Az containerapp revision label add --resource-group $ResourceGroup --name $appName --label $label --revision $new | Out-Null
-    $previousMaglev = @($state.Maglev)
     $maglev = Invoke-AzJson containerapp revision show --resource-group $ResourceGroup --name $appName --revision $new
 }
-else { $previousMaglev = @() }
+# Any other Maglev revision still running gives up its share and is stopped.
+$previousMaglev = @($state.Maglev | Where-Object { $_.name -ne $maglev.name })
 
 # Maglev must answer on its own address before it is given anyone's request.
 $fqdn = $state.App.properties.configuration.ingress.fqdn
@@ -296,9 +298,11 @@ if (-not (Wait-ForApi -ApiUrl $maglevUrl -TimeoutSeconds 120)) {
     throw "$maglevUrl does not answer with the MBTA in its agency list. Traffic was not changed; $($maglev.name) is running with whatever share it had."
 }
 
-$javaWeight = if ($java) { @("$($java.name)=$(100 - $MaglevPercent)") } else { @() }
+$weights = @("$($maglev.name)=$MaglevPercent")
+if ($java) { $weights += "$($java.name)=$(100 - $MaglevPercent)" }
+foreach ($revision in $previousMaglev) { $weights += "$($revision.name)=0" }
 Write-Host "Traffic: $($maglev.name) $MaglevPercent%$(if ($java) { ", $($java.name) $(100 - $MaglevPercent)%" })..."
-Set-Weights ($javaWeight + @("$($maglev.name)=$MaglevPercent") + @($previousMaglev | ForEach-Object { "$($_.name)=0" }))
+Set-Weights $weights
 foreach ($revision in $previousMaglev) {
     Invoke-Az containerapp revision deactivate --resource-group $ResourceGroup --name $appName --revision $revision.name | Out-Null
 }
