@@ -1,6 +1,4 @@
 .env
-# Feed downloaded by infra/scripts/Build-BundleImage.ps1
-infra/image/mbta_gtfs.zip
 # Feed downloaded by infra/scripts/Build-MaglevImage.ps1
 infra/maglev/mbta_gtfs.zip
 # Downloads and the graph built by infra/scripts/Build-TripPlannerImage.ps1

@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   The test app is separate from the server the phones use: Deploy.ps1,
-  main.bicep and the Azure SQL database are not involved. The first run also
+  and main.bicep are not involved. The first run also
   creates the app's identity and its right to pull images from the registry.
 
   Each run generates a new "protected" API key, which Maglev requires to start,

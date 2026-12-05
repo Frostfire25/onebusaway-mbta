@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Maglev (the Go rewrite of the OneBusAway API server) for the MBTA, with the
-# schedule already imported. Used by the test app in infra/maglev-test.bicep.
+# schedule already imported. Used by the server (infra/modules/app.bicep) and by the test app
+# (infra/maglev-test.bicep).
 #
 # The stock Maglev image downloads the schedule and builds its SQLite database
 # every time it starts on an empty disk, which takes minutes on a small

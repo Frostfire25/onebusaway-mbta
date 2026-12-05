@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Downloads the current MBTA schedule feed and builds the Maglev test image
+  Downloads the current MBTA schedule feed and builds the Maglev server image
   with the feed and its database baked in. Runs entirely on this computer;
   nothing is pushed.
 
@@ -80,7 +80,7 @@ foreach ($field in 'feed_start_date', 'feed_end_date') {
 
 # The tag names the feed, the Maglev build and the recipe: the last part is a
 # fingerprint of infra/maglev (except the feed) and of the short-name rule, as
-# Build-BundleImage.ps1 does for the Java image.
+# the Java server's image tags did.
 $recipeFiles = @(Get-ChildItem $imageDir -Recurse -File -Force | Where-Object { $_.FullName -ne $zipPath } | Sort-Object FullName) +
     @(Get-Item (Join-Path $shortNamesDir 'route_short_names.py'))
 $hasher = [System.Security.Cryptography.SHA256]::Create()

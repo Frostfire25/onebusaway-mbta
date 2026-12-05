@@ -2,7 +2,7 @@
 // container app in the existing environment. It is separate from the server
 // that the phones use (modules/app.bicep) in every respect: its own app and
 // address, its own identity, and its own data, a SQLite file inside its image.
-// It never touches the Azure SQL database.
+// Made while that server was the Java server with a database of its own.
 //
 // Deployed on its own by scripts/Deploy-MaglevTest.ps1 so that nothing in
 // main.bicep is redeployed: the environment and the registry are only
@@ -60,7 +60,7 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing =
 }
 
 // An identity of its own, which can pull images and nothing else. The other
-// apps' identity (id-oba-mbta-app) is also the server's user in the Azure SQL
+// apps' identity (id-oba-mbta-app) was also the Java server's user in its Azure SQL
 // database, and a test of new software should not be able to sign in there.
 resource testIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'id-${namePrefix}-maglev-test'
