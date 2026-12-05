@@ -38,7 +38,7 @@ about $3.60 a day since the server's container was enlarged on 2026-12-02
 | `maglev/Dockerfile`, `maglev/config.json` | Maglev image with the short-named feed and the SQLite database built from it. | Built, pushed and running. |
 | `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run, also with `-FeedUrl` and `-FeedLastModified` for an archived feed. The `-MaglevImage` option has not been run. |
 | `modules/maglev-revision.json` | Maglev as a revision of the server's own container app: image, size, probes, always one replica. | Running since 2026-12-02. |
-| `scripts/Set-MaglevSplit.ps1` | Starts that revision and gives it a share of the server's traffic; takes the share away; stops the revision. | Run for real on 2026-12-02 against the server: starting with no traffic, 10%, back to 0, `-Remove`, starting again, `-Status`. `-RestoreSingleMode` has not been run. |
+| `scripts/Set-MaglevSplit.ps1` | Starts that revision and gives it a share of the server's traffic; takes the share away; stops the revision. | Run for real on 2026-12-02 against the server: starting with no traffic, 10%, back to 0, `-Remove`, starting again, `-Status`. On 2026-12-05: a new revision replacing a running one, `-ExtraApiKeys`, and 100%. `-RestoreSingleMode`, `-StopJava` and `-StartJava` have not been run. |
 | `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, with `-SleepAfterSeconds`, and `-Remove`. `-MinReplicas 1` has not been run. |
 | `scripts/Set-MaglevTest.ps1` | Shows whether the Maglev test is awake, asleep or off; turns it off and on. | Showing the state was run. Off and On have not been run. |
 ## See what would be created
@@ -361,11 +361,49 @@ an app only as a whole, by address.
 
 ## Maglev beside the Java server (traffic split)
 
+**Since 2026-12-05 Maglev answers every request** to
+`mbta.merrimackcomputer.club`: its revision has 100% and the Java revision
+is kept running with none, as the way back. The rest of this section was
+written for the 10% split of 2026-12-02 and still describes how the two
+revisions are arranged.
+
+```powershell
+.\infra\scripts\Set-MaglevSplit.ps1 -MaglevPercent 0   # GO BACK: Java 100% (about 30 seconds while Java is running)
+.\infra\scripts\Set-MaglevSplit.ps1 -StopJava          # stop Java and its charge; not yet run
+.\infra\scripts\Set-MaglevSplit.ps1 -StartJava         # start it again (a few minutes), before going back; not yet run
+```
+
+- **Revision:** 1 vCPU and 2 GiB, image
+  `oba-mbta-maglev:feed-20261203T210112Z-0772fd4-e7f1385f`: the MBTA feed
+  of 2026-12-03, which runs to 2027-04-03. 1 vCPU because of
+  `vehicles-for-agency/1`, which a monitor calls every two minutes and which
+  Maglev drops if it takes over ten seconds; riders' calls were answered at
+  0.5 vCPU too.
+- **Keys:** the secret `maglev-api-keys` on the app holds every key Maglev
+  accepts (`GTFS_API_KEYS`): the two phone-app keys from
+  `maglev/config.json` and any passed once with `-ExtraApiKeys`. Keys that
+  are not public are in the secret only.
+- **A new MBTA feed:** build and push the Maglev image, then
+  `Set-MaglevSplit.ps1 -Image <image> -MaglevPercent 100`. The new revision
+  is checked on its own address before it replaces the old one.
+  `Update-Bundle.ps1` and `Deploy.ps1` are for the Java server and still
+  refuse to run.
+- **Going back to Java** also goes back to its schedule, the feed of
+  2026-11-27, until `Update-Bundle.ps1` is run for it.
+- **Not yet changed for Maglev:** the daily feed check still compares the
+  MBTA's feed with the Java image's, and the memory alert's threshold is
+  above anything a 2 GiB container can reach.
+- **Measured at the switch:** a request to the server every five seconds
+  through every step, 327 of 327 answered, the slowest in 0.48 seconds. In
+  the 18 minutes after, all 216 came from Maglev. The monitor's
+  `vehicles-for-agency/1` took 2.6 to 2.8 seconds, late in the evening with
+  about 325 vehicles out; midday has not been measured at this size.
+
 Since 2026-12-02 Maglev also runs **inside the server's own container app**,
-`ca-oba-mbta-api-v2`, as a second revision, and gets 10% of the requests to
-`mbta.merrimackcomputer.club`. The Java server gets the other 90%. This is
-real traffic: the region is in OneBusAway's public list. The test app above
-is separate and unchanged.
+`ca-oba-mbta-api-v2`, as a second revision, and at first got 10% of the
+requests to `mbta.merrimackcomputer.club`, the Java server the other 90%.
+This is real traffic: the region is in OneBusAway's public list. The test
+app above is separate and unchanged.
 
 ```powershell
 .\infra\scripts\Set-MaglevSplit.ps1 -Status          # the two revisions and their shares
