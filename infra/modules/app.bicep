@@ -221,6 +221,8 @@ resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
             '-c'
             replace(loadTextContent('../scripts/feed-check.sh'), '\r', '')
           ]
+          // The size of this once-a-day check, not of the server. The server's
+          // is containerCpu and containerMemory, above.
           resources: {
             cpu: json('0.25')
             memory: '0.5Gi'

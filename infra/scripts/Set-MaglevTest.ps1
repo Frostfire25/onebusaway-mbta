@@ -3,8 +3,8 @@
   Shows whether the Maglev test app is running, and turns it off or on.
 
 .DESCRIPTION
-  The test app has three states:
-    Awake   one replica is running and being billed.
+  The test app is not the server the phones use. It has three states:
+    Awake   at least one replica is running and being billed.
     Asleep  no replica; nothing is billed. The next request wakes it.
     Off     stopped; nothing is billed and nothing can wake it.
 

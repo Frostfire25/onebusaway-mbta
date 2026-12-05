@@ -20,7 +20,9 @@ services:
       # problem-report listing endpoints. A placeholder is enough on this PC; a
       # real deployment needs a real secret.
       GTFS_PROTECTED_API_KEYS: ${MAGLEV_PROTECTED_API_KEYS:-maglev-local-trial}
-    # The size that would be worth having in Azure: 0.5 vCPU and 1 GiB, no swap.
+    # A limit for testing on this PC, 0.5 vCPU and 1 GiB with no swap. It is not
+    # the server's size: in Azure the server has 1 vCPU and 2 GiB
+    # (infra/main.bicep).
     cpus: 0.5
     mem_limit: 1g
     memswap_limit: 1g

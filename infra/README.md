@@ -10,6 +10,12 @@ only order the steps.
 $2.75 a day (prices read 2026-12-05: the server $2.59, the registry 16
 cents), plus the trip planner while it is awake, until the group is deleted.
 
+**The server is 1 vCPU and 2 GiB, with one replica normally and up to two.**
+That is set in `main.bicep` (`containerCpu`, `containerMemory`,
+`apiMaxReplicas`) and nowhere else. `maglev-test.bicep` is a separate test
+app, stopped and not in use; other sizes on this page are measurements from
+tests and say so.
+
 Until 2026-12-05 the server was the project's Java server with an Azure SQL
 database. That day Maglev took over, the Java revision was stopped and the
 database was deleted. See "The Java server, retired" at the end.
@@ -18,7 +24,7 @@ database was deleted. See "The Java server, retired" at the end.
 
 | File | What it does | Checked how |
 | --- | --- | --- |
-| `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. | Deployed on 2026-12-05 over what existed. |
+| `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. Where the server's size and replica count are set. | Deployed on 2026-12-05 over what existed. |
 | `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. The scale rule was set in the portal later that day and then written here; a what-if against the running server shows no difference in it. |
 | `maglev/Dockerfile`, `maglev/config.json` | Server image: the published Maglev build, pinned by commit and digest, with the feed (short names added) and the SQLite database built from it. | Built, pushed and running. |
 | `image/route_short_names.py` | Gives a short name to the routes the MBTA publishes without one. The rule is in this file and nowhere else. | Run in every image build since 2026-11-30; the build fails if a new name clashes with another route's. |
@@ -33,8 +39,8 @@ database was deleted. See "The Java server, retired" at the end.
 | `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real, the last time with `-Image`. Its carrying-over of bound domains on a redeployment has been checked with `-WhatIf` only. |
 | `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Showing the state was run against the current app. Off and On were run against the first one, before the app was renamed. |
 | `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends. | Run against the one in Azure. |
-| `maglev-test.bicep` | A test of Maglev, the Go rewrite of the server, as a separate container app with its own identity. References the environment and registry without changing them. | Deployed. |
-| `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, with `-SleepAfterSeconds`, and `-Remove`. `-MinReplicas 1` has not been run. |
+| `maglev-test.bicep` | **Not the server.** The stopped test app: a first trial of Maglev as a separate container app with its own identity. References the environment and registry without changing them. | Deployed on 2026-12-02 at 0.75 vCPU and 1.5 GiB with one replica at most, and stopped on 2026-12-03. Its defaults were raised on 2026-12-05 to the server's base (1 vCPU, 2 GiB, up to 2 replicas); that has been checked with `-WhatIf` only. |
+| `scripts/Deploy-MaglevTest.ps1` | Builds, pushes and deploys the Maglev test; `-Remove` deletes it. `-WhatIf` creates nothing. | Run for real on 2026-12-02: with and without `-Image`, with `-SleepAfterSeconds`, and `-Remove`. `-MinReplicas 1` and `-MaxReplicas` have not been run. |
 | `scripts/Set-MaglevTest.ps1` | Shows whether the Maglev test is awake, asleep or off; turns it off and on. | Showing the state was run. Off and On have not been run. |
 
 ## See what would change
@@ -125,15 +131,17 @@ tag and digest) in `maglev/Dockerfile`.
 
 ## The server
 
-- **Container:** 1 vCPU and 2 GiB. Riders' requests were answered at 0.5
-  vCPU in tests; the larger size is for `vehicles-for-agency/1`, which a
-  monitor calls every two minutes. Maglev drops any answer that takes over
-  ten seconds to produce, and that call took over eight at 0.75 vCPU with
-  585 vehicles out. At 1 vCPU it took 2.0 to 2.8 seconds late in the evening
-  (about 325 vehicles) and 5.1 to 5.4 seconds on a Saturday afternoon (530
-  vehicles). A weekday rush hour has not been measured.
-- **Scale:** one replica normally, and a second while memory use is above
-  95% of the container's (`apiMaxReplicas`, `scaleOutMemoryPercent`). The
+- **Container:** 1 vCPU and 2 GiB (`containerCpu`, `containerMemory` in
+  `main.bicep`). At this size `vehicles-for-agency/1`, which a monitor calls
+  every two minutes, took 2.0 to 2.8 seconds late in the evening (about 325
+  vehicles) and 5.1 to 5.4 seconds on a Saturday afternoon (530 vehicles). A
+  weekday rush hour has not been measured. Why not smaller: Maglev drops any
+  answer that takes over ten seconds to produce, and in tests on smaller
+  containers that call took over eight seconds or got no answer. Riders'
+  own requests were answered at half this size.
+- **Replicas:** 1 to 2 (`apiMaxReplicas` in `main.bicep`). One normally, and
+  a second while memory use is above 95% of the container's
+  (`scaleOutMemoryPercent`). The
   owner set this in the portal on 2026-12-05. Maglev used about 11% of its
   memory that day, so the rule is a safeguard that is not expected to act.
   If a second replica ever starts, it has its own copy of everything kept in
@@ -284,11 +292,23 @@ moved to Maglev. The app, its identity and its template are still there;
 `Deploy-MaglevTest.ps1 -Remove` deletes them. What follows describes it as
 it ran.
 
+This section is about the test app only. The server the phones use is sized
+in `main.bicep`: 1 vCPU, 2 GiB, 1 to 2 replicas. See "The server".
+
 [Maglev](https://github.com/OneBusAway/maglev) is the OneBusAway project's
-rewrite of the API server in Go. It runs here as a second, separate server
-for trying on a phone: container app `ca-oba-mbta-maglev-test`, 0.75 vCPU and
-1.5 GiB, on the address Azure generates for it. The server the phones use is
-not involved, and nothing is routed to Maglev unless a phone is pointed at it.
+rewrite of the API server in Go. It ran here as a second, separate server
+for trying on a phone: container app `ca-oba-mbta-maglev-test`, on the
+address Azure generates for it. The server the phones use was not involved,
+and nothing was routed to it unless a phone was pointed at it.
+
+**Size.** The template's defaults are now the server's base: 1 vCPU and
+2 GiB, and up to 2 replicas (none while idle). They were raised on
+2026-12-05 and have not been deployed. The app that exists in Azure,
+stopped, was last deployed on 2026-12-02 at 0.75 vCPU and 1.5 GiB with one
+replica at most, and keeps that until `Deploy-MaglevTest.ps1` is run again.
+It began that day at 0.5 vCPU and 1 GiB. The measurements below were taken
+at those two smaller sizes and are marked. `-Cpu` and `-MaxReplicas` choose
+another size.
 
 ```powershell
 .\infra\scripts\Deploy-MaglevTest.ps1 -WhatIf   # shows what would change
@@ -322,17 +342,19 @@ finds the database already matches the feed and starts in seconds. It needs
   again. Nothing emails when its feed is out of date: the daily feed check
   speaks for the server only.
 
-**Cost** (prices read 2026-12-02). Nothing while asleep. About 8.1 cents an
-hour while awake, and it stays awake for an hour after the last request
+**Cost** (prices read 2026-12-05). Nothing while stopped or asleep. At the
+template's size, 1 vCPU and 2 GiB, about 10.8 cents an hour for each replica
+that is awake, and it stays awake for an hour after the last request
 (`-SleepAfterSeconds`; ten minutes at first, lengthened the same day because
-every pause then cost the phone a 50-second wait).
-Kept awake all month (`-MinReplicas 1`) it would be about $59.10.
+every pause then cost the phone a 50-second wait). Kept awake all month
+(`-MinReplicas 1`) one replica would be about $78.80. A second replica
+starts only while more than 50 requests are in progress at once, and doubles
+the rate while it exists.
 
-**Size.** It began at 0.5 vCPU and 1 GiB (5.4 cents an hour, $39.40 a month
-kept awake) and was moved up one step the same day. Nothing the iPhone app
-does needed the step: memory and processor use at rest were far below the
-smaller size too. What changed is under "Measured" and "Known differences".
-`-Cpu 0.5` goes back.
+As it ran: 5.4 cents an hour at 0.5 vCPU and 1 GiB, then 8.1 cents at 0.75
+vCPU and 1.5 GiB. Nothing the iPhone app does needed the step up: memory and
+processor use at rest were far below the smallest size. What the step
+changed is under "Measured" and "Known differences".
 
 **Measured in Azure on 2026-12-02**, at 0.5 vCPU unless marked:
 

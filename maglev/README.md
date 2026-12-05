@@ -5,6 +5,10 @@ OneBusAway API server, on this PC with the MBTA feeds. It was made to compare Ma
 with the Java server that production ran until 2026-12-05; production now runs the
 baked image. Nothing here deploys anything or touches Azure.
 
+The limits used in this folder, mostly 0.5 vCPU and 1 GiB, are for testing on this
+PC. They are not the server's size: in Azure the server has 1 vCPU and 2 GiB, with
+up to 2 replicas, set in `infra/main.bicep`.
+
 | | Stock image | Baked image |
 | --- | --- | --- |
 | What it is | Maglev as published, with `config.mbta.json` mounted | Maglev plus the MBTA feed, the database built from it, and `infra/maglev/config.json` |
@@ -64,8 +68,8 @@ start by the feed's hash and path and skips the import.
 - `config.mbta.json`: configuration for the stock image. One static feed, which
   carries both agencies (`1` MBTA, `3` Cape Cod RTA), and the three realtime feeds,
   polled every 30 seconds. It accepts the two phone-app API keys.
-- `docker-compose.yml`: the stock image, pinned, with a data volume and limits of
-  0.5 vCPU and 1 GiB with no swap.
+- `docker-compose.yml`: the stock image, pinned, with a data volume and local test
+  limits of 0.5 vCPU and 1 GiB with no swap.
 - `infra/maglev/Dockerfile`, `infra/maglev/config.json` (outside this folder): the
   baked image. The configuration is the same except that the feed is the file in the
   image, the port is 8080 (the port production's ingress and probes use) and log

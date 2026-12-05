@@ -1,8 +1,13 @@
-// A test of Maglev, the Go rewrite of the OneBusAway API server, as one more
-// container app in the existing environment. It is separate from the server
-// that the phones use (modules/app.bicep) in every respect: its own app and
-// address, its own identity, and its own data, a SQLite file inside its image.
-// Made while that server was the Java server with a database of its own.
+// NOT THE SERVER THE PHONES USE. That server's size and replica count are set
+// in main.bicep (containerCpu, containerMemory, apiMaxReplicas): 1 vCPU, 2 GiB,
+// one replica normally and up to two.
+//
+// This file is the separate TEST app, ca-oba-mbta-maglev-test, stopped since
+// 2026-12-03. It was the first trial of Maglev, the Go rewrite of the
+// OneBusAway API server, as one more container app in the existing
+// environment: its own app and address, its own identity, and its own data, a
+// SQLite file inside its image. Made while the server itself was still the
+// Java server with a database of its own.
 //
 // Deployed on its own by scripts/Deploy-MaglevTest.ps1 so that nothing in
 // main.bicep is redeployed: the environment and the registry are only
@@ -25,9 +30,16 @@ param image string = ''
 @description('Optional suffix for the new revision.')
 param revisionSuffix string = ''
 
-@description('One size above the smallest that served well in tests, which was 0.5 vCPU and 1 GiB. On the Consumption plan the vCPU goes in steps of 0.25 and the memory must be twice it in Gi.')
-param containerCpu string = '0.75'
-param containerMemory string = '1.5Gi'
+@description('The same base as the server in main.bicep: 1 vCPU and 2 GiB. On the Consumption plan the vCPU goes in steps of 0.25 and the memory must be twice it in Gi. The test ran at 0.5 and then 0.75 vCPU on 2026-12-02; it has not been deployed at this size.')
+param containerCpu string = '1.0'
+param containerMemory string = '2Gi'
+
+@description('Most instances that may run at once, as for the server in main.bicep. A second starts while more than 50 requests are in progress at once. Each instance holds its own copy of the data.')
+@allowed([
+  1
+  2
+])
+param maxReplicas int = 2
 
 @description('0 lets it sleep when unused and bills nothing then. 1 keeps one instance running all the time.')
 @allowed([
@@ -166,10 +178,9 @@ resource maglev 'Microsoft.App/containerApps@2025-01-01' = if (deployApp) {
         }
       ]
       scale: {
-        // Zero replicas means nothing is billed. Any request wakes it. Never
-        // more than one: each instance would hold its own copy of the data.
+        // Zero replicas means nothing is billed. Any request wakes it.
         minReplicas: minReplicas
-        maxReplicas: 1
+        maxReplicas: maxReplicas
         cooldownPeriod: sleepAfterSeconds
         rules: [
           {
