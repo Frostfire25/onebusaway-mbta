@@ -1,0 +1,37 @@
+{
+  "role": "all",
+  "port": 8080,
+  "env": "production",
+  "api-keys": [
+    "org.onebusaway.iphone",
+    "v1_BktoDJ2gJlu6nLM6LsT9H8IUbWc=cGF1bGN3YXR0c0BnbWFpbC5jb20="
+  ],
+  "exempt-api-keys": [
+    "org.onebusaway.iphone"
+  ],
+  "rate-limit": 100,
+  "log-level": "info",
+  "log-format": "json",
+  "gtfs-static-feeds": [
+    {
+      "id": "mbta",
+      "url": "/app/feed/mbta_gtfs.zip",
+      "default-agency-id": "1",
+      "enable-gtfs-tidy": false
+    }
+  ],
+  "gtfs-rt-feeds": [
+    {
+      "id": "mbta",
+      "agency-ids": [
+        "1",
+        "3"
+      ],
+      "trip-updates-url": "https://cdn.mbta.com/realtime/TripUpdates.pb",
+      "vehicle-positions-url": "https://cdn.mbta.com/realtime/VehiclePositions.pb",
+      "service-alerts-url": "https://cdn.mbta.com/realtime/Alerts.pb",
+      "refresh-interval": 30
+    }
+  ],
+  "data-path": "/app/data/gtfs.db"
+}

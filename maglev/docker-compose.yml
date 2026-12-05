@@ -1,0 +1,38 @@
+# Local trial of Maglev (the Go rewrite of the OneBusAway API server) with the MBTA feeds.
+# See README.md in this folder. Nothing here touches Azure.
+name: maglev-trial
+
+services:
+  maglev:
+    # Pinned to the commit that was tested. "latest" on Docker Hub is the February 0.1.1 build.
+    image: opentransitsoftwarefoundation/maglev:sha-e3336f38f84ed7b9661dacf059160021959c841c
+    container_name: maglev-trial
+    ports:
+      # Maglev listens on 4000 inside the container. 4100 on this PC, because
+      # Watchdog already uses 4000.
+      - "127.0.0.1:4100:4000"
+    volumes:
+      - ./config.mbta.json:/app/config.json:ro
+      - maglev-trial-data:/app/data
+    environment:
+      TZ: America/New_York
+      # Maglev refuses to start in production mode without this. It guards the
+      # problem-report listing endpoints. A placeholder is enough on this PC; a
+      # real deployment needs a real secret.
+      GTFS_PROTECTED_API_KEYS: ${MAGLEV_PROTECTED_API_KEYS:-maglev-local-trial}
+    # A limit for testing on this PC, 0.5 vCPU and 1 GiB with no swap. It is not
+    # the server's size: in Azure the server has 1 vCPU and 2 GiB
+    # (infra/main.bicep).
+    cpus: 0.5
+    mem_limit: 1g
+    memswap_limit: 1g
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  maglev-trial-data:
+    name: maglev-trial-data
