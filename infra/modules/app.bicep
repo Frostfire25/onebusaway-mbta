@@ -18,6 +18,8 @@ param revisionSuffix string
 param containerCpu string
 param containerMemory string
 param memoryAlertBytes int
+param apiMaxReplicas int
+param scaleOutMemoryPercent int
 
 @secure()
 param apiKeys string
@@ -160,11 +162,25 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           ]
         }
       ]
-      // Always one instance, never two: each would hold its own copy of the
-      // data, and problem reports sent from the app are stored in it.
+      // One instance normally. A second is added while memory use is above
+      // scaleOutMemoryPercent of the container's memory, and removed about
+      // five minutes after it drops. Each instance holds its own copy of the
+      // data: see apiMaxReplicas in main.bicep for what that means.
       scale: {
         minReplicas: 1
-        maxReplicas: 1
+        maxReplicas: apiMaxReplicas
+        rules: apiMaxReplicas > 1 ? [
+          {
+            name: 'memory-scaled-over'
+            custom: {
+              type: 'memory'
+              metadata: {
+                type: 'Utilization'
+                value: string(scaleOutMemoryPercent)
+              }
+            }
+          }
+        ] : null
       }
     }
   }
@@ -385,6 +401,41 @@ resource memoryAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
               ]
             }
           ]
+        }
+      ]
+    }
+    actions: alertActions
+  }
+}
+
+// Tells the owner that a second instance is running and being billed. It can
+// also fire for a few minutes when Azure replaces an instance and the old and
+// new one overlap.
+resource scaledOutAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (apiMaxReplicas > 1) {
+  name: 'alert-${namePrefix}-scaled-out'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'The OneBusAway API is running more than one instance. Each extra instance is billed at about 11 cents an hour while it exists.'
+    severity: 3
+    enabled: true
+    autoMitigate: true
+    scopes: [
+      api.id
+    ]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          criterionType: 'StaticThresholdCriterion'
+          name: 'replicas'
+          metricNamespace: 'Microsoft.App/containerApps'
+          metricName: 'Replicas'
+          operator: 'GreaterThan'
+          threshold: 1
+          timeAggregation: 'Maximum'
         }
       ]
     }

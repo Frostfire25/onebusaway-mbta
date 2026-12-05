@@ -67,6 +67,16 @@ param containerMemory string = '2Gi'
 @description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB. Change it together with containerMemory. Maglev rests at about 150 to 200 MiB by this measure, which does not count the cached database file.')
 param memoryAlertBytes int = 1932735283
 
+@description('Most instances of the server that may run at once. 1 means it never scales out. Each instance holds its own copy of the schedule and polls the feeds itself, so two can give slightly different predictions for up to 30 seconds, and a problem report sent from the phone app reaches only one of them. A second instance costs about 11 cents an hour while it exists.')
+@minValue(1)
+@maxValue(2)
+param apiMaxReplicas int = 2
+
+@description('Memory use, as a percentage of the container\'s memory, above which a second instance is added. Set in the portal by the owner on 2026-12-05. Maglev used about 11% that day, so this is a safeguard, not something expected to happen.')
+@minValue(1)
+@maxValue(100)
+param scaleOutMemoryPercent int = 95
+
 @description('Optional suffix for the new revision. Deploy.ps1 sets one so every deployment starts a fresh revision.')
 param revisionSuffix string = ''
 
@@ -223,6 +233,8 @@ module app 'modules/app.bicep' = if (deployApp) {
     containerCpu: containerCpu
     containerMemory: containerMemory
     memoryAlertBytes: memoryAlertBytes
+    apiMaxReplicas: apiMaxReplicas
+    scaleOutMemoryPercent: scaleOutMemoryPercent
     apiKeys: apiKeys
     protectedApiKey: protectedApiKey
     customDomains: apiCustomDomains

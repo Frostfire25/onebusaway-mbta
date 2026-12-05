@@ -5,14 +5,14 @@ The OneBusAway phone apps label a route by its short name. The MBTA leaves
 the short name empty for the subway lines, commuter rail and ferries, and the
 apps then fall back to the kind of vehicle ("Subway", "Rail", "Ferry").
 
-Run by infra/image/Dockerfile on the feed before the bundle is built:
+Run by infra/maglev/Dockerfile on the feed before it is imported:
 
     python3 route_short_names.py mbta_gtfs.zip           # rewrites routes.txt in the zip
     python3 route_short_names.py mbta_gtfs.zip --check   # changes nothing, prints the names
     python3 route_short_names.py mbta_gtfs.zip --check --report names.csv
 
 To change what the names look like, edit short_name_for() or OVERRIDES below
-and rebuild the image (infra/scripts/Update-Bundle.ps1). Nothing else knows
+and rebuild the image (infra/scripts/Deploy.ps1). Nothing else knows
 the rule. Routes that already have a short name are never touched.
 """
 

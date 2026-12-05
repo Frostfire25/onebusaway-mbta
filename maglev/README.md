@@ -1,8 +1,9 @@
 # Maglev local trial
 
 Two ways to run [Maglev](https://github.com/OneBusAway/maglev), the Go rewrite of the
-OneBusAway API server, on this PC with the MBTA feeds, to compare it with the Java
-server that production runs. Nothing here deploys anything or touches Azure.
+OneBusAway API server, on this PC with the MBTA feeds. It was made to compare Maglev
+with the Java server that production ran until 2026-12-05; production now runs the
+baked image. Nothing here deploys anything or touches Azure.
 
 | | Stock image | Baked image |
 | --- | --- | --- |
@@ -36,8 +37,8 @@ answers until that is finished. Later starts reuse the database in the
 
 ## Baked image
 
-The recipe is `infra/maglev/Dockerfile`, the image the test app in Azure runs (see
-`infra/README.md`, "Maglev (test)"). The build script downloads the MBTA's feed,
+The recipe is `infra/maglev/Dockerfile`, the image the server in Azure runs (see
+`infra/README.md`). The build script downloads the MBTA's feed,
 gives it the short names from `infra/image/route_short_names.py`, and builds:
 
 ```powershell
@@ -62,7 +63,7 @@ start by the feed's hash and path and skips the import.
 
 - `config.mbta.json`: configuration for the stock image. One static feed, which
   carries both agencies (`1` MBTA, `3` Cape Cod RTA), and the three realtime feeds,
-  polled every 30 seconds. It accepts the same two API keys production does.
+  polled every 30 seconds. It accepts the two phone-app API keys.
 - `docker-compose.yml`: the stock image, pinned, with a data volume and limits of
   0.5 vCPU and 1 GiB with no swap.
 - `infra/maglev/Dockerfile`, `infra/maglev/config.json` (outside this folder): the

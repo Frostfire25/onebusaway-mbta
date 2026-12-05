@@ -112,7 +112,11 @@ if ($existing -eq $appName) {
         Invoke-Az containerapp ingress traffic set --resource-group $ResourceGroup --name $appName --revision-weight "$serving=100" | Out-Null
         $ingress = (Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName).properties.configuration.ingress
     }
-    $traffic = @($ingress.traffic | ForEach-Object {
+    # Only revisions that are running are passed back. A label can be left
+    # pointing at a stopped revision (Azure does this when the app is switched
+    # to single-revision mode), and that entry means nothing to a deployment.
+    $running = @(Invoke-AzJson containerapp revision list --resource-group $ResourceGroup --name $appName --query '[].name' | ForEach-Object { $_ })
+    $traffic = @($ingress.traffic | Where-Object { $_.latestRevision -or $running -contains $_.revisionName } | ForEach-Object {
             $entry = @{ weight = [int]$_.weight }
             if ($_.latestRevision) { $entry.latestRevision = $true } else { $entry.revisionName = $_.revisionName }
             if ($_.label) { $entry.label = $_.label }

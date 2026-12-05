@@ -19,7 +19,7 @@ database was deleted. See "The Java server, retired" at the end.
 | File | What it does | Checked how |
 | --- | --- | --- |
 | `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. | Deployed on 2026-12-05 over what existed. |
-| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. |
+| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. The scale rule was set in the portal later that day and then written here; a what-if against the running server shows no difference in it. |
 | `maglev/Dockerfile`, `maglev/config.json` | Server image: the published Maglev build, pinned by commit and digest, with the feed (short names added) and the SQLite database built from it. | Built, pushed and running. |
 | `image/route_short_names.py` | Gives a short name to the routes the MBTA publishes without one. The rule is in this file and nowhere else. | Run in every image build since 2026-11-30; the build fails if a new name clashes with another route's. |
 | `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run, also with `-FeedUrl` and `-FeedLastModified` for an archived feed. The `-MaglevImage` option has not been run. |
@@ -91,6 +91,22 @@ On 2026-12-05 this took three and a half minutes with an image already
 built, and a request to the server every five seconds through it all was
 answered every time.
 
+**If the app is in single-revision mode** when `Deploy.ps1` starts, it first
+puts it in multiple-revision mode and gives the serving revision all traffic
+by name. The app was switched to single-revision mode in the portal on
+2026-12-05, after the run above, so the next run will take this path, which
+has not been run with this script. When the mode was changed the same way on
+2026-12-02, Azure replaced the server's replica (the old one served until
+the new one was ready, three minutes for the Java server) and no request
+failed.
+
+**Changing the server in the portal.** In multiple-revision mode, "Create
+new revision" starts a revision that gets no requests: give it traffic under
+"Revision management", or with `Switch-Revision.ps1 -Revision <name>`, which
+checks it first. In single-revision mode Azure gives a new revision
+everything once its `/healthz` answers. Anything set in the portal and not in
+the template is undone by the next `Deploy.ps1`.
+
 **To go back** to the revision before:
 
 ```powershell
@@ -109,13 +125,23 @@ tag and digest) in `maglev/Dockerfile`.
 
 ## The server
 
-- **Container:** 1 vCPU and 2 GiB, always exactly one replica. Riders'
-  requests were answered at 0.5 vCPU in tests; the larger size is for
-  `vehicles-for-agency/1`, which a monitor calls every two minutes. Maglev
-  drops any answer that takes over ten seconds to produce, and that call
-  took over eight at 0.75 vCPU with 585 vehicles out. At 1 vCPU it took 2.0
-  to 2.8 seconds late in the evening (about 325 vehicles); midday has not
-  been measured at this size.
+- **Container:** 1 vCPU and 2 GiB. Riders' requests were answered at 0.5
+  vCPU in tests; the larger size is for `vehicles-for-agency/1`, which a
+  monitor calls every two minutes. Maglev drops any answer that takes over
+  ten seconds to produce, and that call took over eight at 0.75 vCPU with
+  585 vehicles out. At 1 vCPU it took 2.0 to 2.8 seconds late in the evening
+  (about 325 vehicles) and 5.1 to 5.4 seconds on a Saturday afternoon (530
+  vehicles). A weekday rush hour has not been measured.
+- **Scale:** one replica normally, and a second while memory use is above
+  95% of the container's (`apiMaxReplicas`, `scaleOutMemoryPercent`). The
+  owner set this in the portal on 2026-12-05. Maglev used about 11% of its
+  memory that day, so the rule is a safeguard that is not expected to act.
+  If a second replica ever starts, it has its own copy of everything kept in
+  the container: a problem report sent from the phone app reaches only one
+  of them, and the two poll the MBTA separately, so they can give slightly
+  different predictions for up to 30 seconds. It costs about 11 cents an
+  hour while it exists, and `alert-oba-mbta-scaled-out` emails. Two
+  replicas have not been seen running.
 - **Data:** the schedule is a SQLite file inside the image. There is no
   database. Problem reports sent from the phone app are stored in the
   container and are lost when it is replaced.
@@ -126,6 +152,8 @@ tag and digest) in `maglev/Dockerfile`.
   `Deploy.ps1 -ExtraApiKeys <key>,<key>`. Keys that are not public are in
   the secret only.
 - **Identity:** `id-oba-mbta-app`, which may pull images and nothing else.
+- **Revisions:** the template sets multiple-revision mode with every share
+  of traffic held by name. See "Changing the server in the portal" above.
 - **Probes:** `/healthz` for readiness, a port check for liveness.
 - **Open without a key:** `/healthz`, a welcome page at `/`, and `/metrics`
   (request counts and timings; no keys and nothing about who asked). Maglev
@@ -368,11 +396,11 @@ an app only as a whole, by address.
   fires at 90% of the container's 2 GiB by Azure's working-set figure, read
   for each revision by itself. Maglev rests at about 150 to 200 MiB by that
   figure, which does not count the cached database file.
+- **Scale-out alert** (`alert-oba-mbta-scaled-out`) emails when more than
+  one replica is running. It also fires for a few minutes when Azure
+  replaces a replica and the old and new one overlap, as on 2026-12-05.
 - **Not watched:** whether the server answers from outside. See
   "Availability test: off".
-- **Left over:** `alert-oba-mbta-scaled-out` still exists in Azure from the
-  Java server and is no longer in the template. With one replica it has
-  nothing to report.
 ## Custom domains
 
 | Name | App | Certificate |
@@ -462,7 +490,7 @@ Until 2026-12-05 this deployment ran the OneBusAway project's Java server
 
 - the Java revision `ca-oba-mbta-api-v2--m20261202190718` was stopped. It is
   still listed, but it cannot run again: its database is gone;
-- the Azure SQL server `sql-oba-lvlxddgpszi5y` was deleted with its database
+- the Azure SQL server (`sql-oba-<suffix>`) was deleted with its database
   and backups. It held the server's three API keys and a cached copy of the
   MBTA's alerts, and nothing else: no problem reports had been filed;
 - the hourly database check job and the database health alert were deleted.
