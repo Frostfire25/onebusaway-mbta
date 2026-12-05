@@ -18,6 +18,10 @@
             {
               "name": "GTFS_PROTECTED_API_KEYS",
               "secretRef": "maglev-protected-api-key"
+            },
+            {
+              "name": "GTFS_API_KEYS",
+              "secretRef": "maglev-api-keys"
             }
           ],
           "probes": [

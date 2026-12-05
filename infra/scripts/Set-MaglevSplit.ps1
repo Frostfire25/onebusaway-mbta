@@ -31,6 +31,10 @@
   .\Set-MaglevSplit.ps1 -Image oba-mbta-maglev:feed-20261127T215729Z-0772fd4-e7f1385f -MaglevPercent 0   # start Maglev, no traffic yet
   .\Set-MaglevSplit.ps1 -MaglevPercent 10
   .\Set-MaglevSplit.ps1 -MaglevPercent 0      # roll back: Java 100%
+  .\Set-MaglevSplit.ps1 -MaglevPercent 100    # Maglev takes everything; Java stays running with nothing
+  .\Set-MaglevSplit.ps1 -StopJava             # then: stop Java, which ends its charge
+  .\Set-MaglevSplit.ps1 -StartJava            # the way back once Java is stopped: start it (a few minutes), then -MaglevPercent 0
+  .\Set-MaglevSplit.ps1 -Image <new image> -MaglevPercent 100   # a new schedule once Maglev has everything: the new revision is checked on its own address first
   .\Set-MaglevSplit.ps1 -Remove               # Java 100% and stop the Maglev revision (nothing more is billed for it)
   .\Set-MaglevSplit.ps1 -RestoreSingleMode    # -Remove, then back to single-revision mode; starts a fresh Java revision
 #>
@@ -41,7 +45,7 @@ param(
     # Must match environmentSuffix in main.bicep.
     [string]$EnvironmentSuffix = '-v2',
     # Share of requests sent to Maglev. The Java server gets the rest.
-    [ValidateRange(0, 50)]
+    [ValidateRange(0, 100)]
     [int]$MaglevPercent = 10,
     # Maglev image in the registry, as repository:tag (Build-MaglevImage.ps1,
     # then push). Needed the first time; later, only to change the image.
@@ -49,8 +53,20 @@ param(
     # vCPU for the Maglev revision. Memory follows at 2 GiB per vCPU.
     [ValidateSet('0.25', '0.5', '0.75', '1')]
     [string]$Cpu = '0.5',
-    # Start Maglev although its image holds a different feed from the Java image.
+    # Start Maglev although its image holds a different feed from the Java
+    # image. Not needed at 0% or 100%, where only one of them is answering.
     [switch]$AllowFeedMismatch,
+    # API keys the Java server accepts beyond the two phone-app keys listed in
+    # infra/maglev/config.json. They are kept only in the app's secret
+    # maglev-api-keys, never in the repository. Give them once; later runs
+    # keep the secret as it is unless this is given again.
+    [string[]]$ExtraApiKeys,
+    # Stop the Java revision, which then costs nothing. Only when Maglev has
+    # all traffic. The way back is then -StartJava (a few minutes) and
+    # -MaglevPercent 0.
+    [switch]$StopJava,
+    # Start the newest stopped Java revision again, with no traffic.
+    [switch]$StartJava,
     [switch]$Status,
     [switch]$Remove,
     [switch]$RestoreSingleMode
@@ -61,17 +77,19 @@ $appName = "ca-$NamePrefix-api$EnvironmentSuffix"
 $revisionFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'modules\maglev-revision.json'
 $label = 'maglev'
 $secretName = 'maglev-protected-api-key'
+$keysSecretName = 'maglev-api-keys'
 
 function Get-SplitState {
     $app = Invoke-AzJson containerapp show --resource-group $ResourceGroup --name $appName
-    $revisions = @(Invoke-AzJson containerapp revision list --resource-group $ResourceGroup --name $appName | ForEach-Object { $_ })
+    $revisions = @(Invoke-AzJson containerapp revision list --resource-group $ResourceGroup --name $appName --all | ForEach-Object { $_ })
     $active = @($revisions | Where-Object { $_.properties.active })
     [pscustomobject]@{
-        App     = $app
-        Mode    = $app.properties.configuration.activeRevisionsMode
-        Traffic = @($app.properties.configuration.ingress.traffic)
-        Java    = @($active | Where-Object { $_.properties.template.containers[0].image -match '/oba-mbta-api:' })
-        Maglev  = @($active | Where-Object { $_.properties.template.containers[0].image -match '/oba-mbta-maglev:' })
+        App         = $app
+        Mode        = $app.properties.configuration.activeRevisionsMode
+        Traffic     = @($app.properties.configuration.ingress.traffic)
+        Java        = @($active | Where-Object { $_.properties.template.containers[0].image -match '/oba-mbta-api:' })
+        Maglev      = @($active | Where-Object { $_.properties.template.containers[0].image -match '/oba-mbta-maglev:' })
+        JavaStopped = @($revisions | Where-Object { -not $_.properties.active -and $_.properties.template.containers[0].image -match '/oba-mbta-api:' } | Sort-Object { $_.properties.createdTime })
     }
 }
 
@@ -112,7 +130,7 @@ function Show-State {
     $weight = { param($revision) [int](($state.Traffic | Where-Object { $_.revisionName -eq $revision.name -or ($_.latestRevision -and $revision.name -eq $newest) } | Measure-Object weight -Sum).Sum) }
     [pscustomobject]@{
         Mode           = $state.Mode
-        JavaRevision   = ($state.Java | ForEach-Object { '{0} ({1}%)' -f $_.name, (& $weight $_) }) -join ', '
+        JavaRevision   = if ($state.Java) { ($state.Java | ForEach-Object { '{0} ({1}%)' -f $_.name, (& $weight $_) }) -join ', ' } elseif ($state.JavaStopped) { "$($state.JavaStopped[-1].name) (stopped)" } else { '' }
         MaglevRevision = ($state.Maglev | ForEach-Object { '{0} ({1}%)' -f $_.name, (& $weight $_) }) -join ', '
         MaglevImage    = ($state.Maglev | ForEach-Object { $_.properties.template.containers[0].image.Split('/')[-1] }) -join ', '
         # Reaches the Maglev revision only, whatever its share of traffic.
@@ -124,11 +142,35 @@ function Show-State {
 if ($Status) { return Show-State }
 
 $state = Get-SplitState
-if ($state.Java.Count -ne 1) {
+
+if ($StartJava) {
+    if ($state.Java.Count -gt 0) { Write-Host "$($state.Java[0].name) is already running."; return Show-State }
+    if (-not $state.JavaStopped) { throw "No stopped Java revision of $appName was found." }
+    $revision = $state.JavaStopped[-1].name
+    Write-Host "Starting $revision with no traffic (a few minutes)..."
+    Invoke-Az containerapp revision activate --resource-group $ResourceGroup --name $appName --revision $revision | Out-Null
+    if (-not (Wait-ForRevision -Revision $revision -TimeoutSeconds 900)) { throw "$revision did not become healthy. Traffic was not changed." }
+    return Show-State
+}
+
+if ($state.Java.Count -gt 1) {
     throw "Expected one active Java revision of $appName and found $($state.Java.Count). If a deployment is in progress, wait for it; otherwise look at the revisions in the portal before changing traffic."
 }
-$java = $state.Java[0]
-$javaProbesBefore = Get-Probes $java.name
+# With Java stopped, the only thing left to do here is to give Maglev everything.
+$java = if ($state.Java.Count -eq 1) { $state.Java[0] } else { $null }
+if (-not $java -and ($MaglevPercent -ne 100 -or $Remove -or $RestoreSingleMode -or $StopJava)) {
+    throw "No Java revision of $appName is running, so Maglev has to keep all traffic. To bring Java back first: .\Set-MaglevSplit.ps1 -StartJava"
+}
+$javaProbesBefore = if ($java) { Get-Probes $java.name } else { '' }
+
+if ($StopJava) {
+    $javaShare = [int](($state.Traffic | Where-Object { $_.revisionName -eq $java.name -or $_.latestRevision } | Measure-Object weight -Sum).Sum)
+    if ($javaShare -ne 0) { throw "$($java.name) still has $javaShare% of the traffic. Give Maglev everything first: .\Set-MaglevSplit.ps1 -MaglevPercent 100" }
+    if ($state.Maglev.Count -lt 1) { throw 'No Maglev revision is running.' }
+    Write-Host "Stopping $($java.name)..."
+    Invoke-Az containerapp revision deactivate --resource-group $ResourceGroup --name $appName --revision $java.name | Out-Null
+    return Show-State
+}
 
 if ($Remove -or $RestoreSingleMode) {
     if ($state.Mode -eq 'Single') {
@@ -183,17 +225,34 @@ if ($toLatest -ne 0) { throw "Traffic is still given to the newest revision ($to
 # ---------------------------------------------------------------------------
 
 $maglev = $state.Maglev | Sort-Object { $_.properties.createdTime } | Select-Object -Last 1
-$registryLoginServer = $java.properties.template.containers[0].image.Split('/')[0]
+$registryLoginServer = $state.App.properties.configuration.registries[0].server
 $wanted = if ($Image) { "$registryLoginServer/$Image" } elseif ($maglev) { $maglev.properties.template.containers[0].image } else { throw 'No Maglev revision is running. Give -Image, a Maglev image in the registry as repository:tag.' }
 
-$javaFeed = Get-FeedStamp $java.properties.template.containers[0].image
-$maglevFeed = Get-FeedStamp $wanted
-if ($javaFeed -ne $maglevFeed -and -not $AllowFeedMismatch) {
-    throw "The Java image holds feed $javaFeed and $($wanted.Split('/')[-1]) holds $maglevFeed. Build Maglev on the same feed (Build-MaglevImage.ps1), or pass -AllowFeedMismatch."
+# Only while both answer riders: a phone gets a trip from one and may ask the other about it.
+if ($java -and $MaglevPercent -gt 0 -and $MaglevPercent -lt 100 -and -not $AllowFeedMismatch) {
+    $javaFeed = Get-FeedStamp $java.properties.template.containers[0].image
+    $maglevFeed = Get-FeedStamp $wanted
+    if ($javaFeed -ne $maglevFeed) {
+        throw "The Java image holds feed $javaFeed and $($wanted.Split('/')[-1]) holds $maglevFeed. Build Maglev on the same feed (Build-MaglevImage.ps1), or pass -AllowFeedMismatch."
+    }
+}
+
+# The keys Maglev accepts come from the app's secret, so that keys which are
+# not public stay out of the repository: the two phone-app keys from
+# infra/maglev/config.json plus -ExtraApiKeys. Set when asked for, or when the
+# secret does not exist yet. A running revision reads a changed secret only
+# when it restarts, so a change of keys comes with a new revision.
+$hasKeysSecret = [bool]($state.App.properties.configuration.secrets | Where-Object { $_.name -eq $keysSecretName })
+$newKeys = $ExtraApiKeys -or -not $hasKeysSecret
+if ($newKeys) {
+    $publicKeys = @((Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'maglev\config.json') -Raw | ConvertFrom-Json).'api-keys')
+    $allKeys = @($publicKeys + @($ExtraApiKeys | Where-Object { $_ }) | Select-Object -Unique)
+    if (-not $ExtraApiKeys) { Write-Warning "Maglev will accept the $($allKeys.Count) keys in infra/maglev/config.json only. If the Java server accepts others, pass them with -ExtraApiKeys." }
+    Invoke-Az containerapp secret set --resource-group $ResourceGroup --name $appName --secrets "$keysSecretName=$($allKeys -join ',')" | Out-Null
 }
 
 $memory = @{ '0.25' = '0.5Gi'; '0.5' = '1Gi'; '0.75' = '1.5Gi'; '1' = '2Gi' }[$Cpu]
-$sameAsRunning = $maglev -and $maglev.properties.template.containers[0].image -eq $wanted -and
+$sameAsRunning = -not $newKeys -and $maglev -and $maglev.properties.template.containers[0].image -eq $wanted -and
     [double]::Parse([string]$maglev.properties.template.containers[0].resources.cpu, [Globalization.CultureInfo]::InvariantCulture) -eq [double]::Parse($Cpu, [Globalization.CultureInfo]::InvariantCulture)
 if (-not $sameAsRunning) {
     $suffix = 'g' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
@@ -237,11 +296,12 @@ if (-not (Wait-ForApi -ApiUrl $maglevUrl -TimeoutSeconds 120)) {
     throw "$maglevUrl does not answer with the MBTA in its agency list. Traffic was not changed; $($maglev.name) is running with whatever share it had."
 }
 
-Write-Host "Traffic: $($java.name) $(100 - $MaglevPercent)%, $($maglev.name) $MaglevPercent%..."
-Set-Weights (@("$($java.name)=$(100 - $MaglevPercent)", "$($maglev.name)=$MaglevPercent") + @($previousMaglev | ForEach-Object { "$($_.name)=0" }))
+$javaWeight = if ($java) { @("$($java.name)=$(100 - $MaglevPercent)") } else { @() }
+Write-Host "Traffic: $($maglev.name) $MaglevPercent%$(if ($java) { ", $($java.name) $(100 - $MaglevPercent)%" })..."
+Set-Weights ($javaWeight + @("$($maglev.name)=$MaglevPercent") + @($previousMaglev | ForEach-Object { "$($_.name)=0" }))
 foreach ($revision in $previousMaglev) {
     Invoke-Az containerapp revision deactivate --resource-group $ResourceGroup --name $appName --revision $revision.name | Out-Null
 }
 
-if ((Get-Probes $java.name) -ne $javaProbesBefore) { Write-Warning "The probes of $($java.name) are not what they were before this run. Compare them with infra/modules/app.bicep." }
+if ($java -and (Get-Probes $java.name) -ne $javaProbesBefore) { Write-Warning "The probes of $($java.name) are not what they were before this run. Compare them with infra/modules/app.bicep." }
 Show-State
