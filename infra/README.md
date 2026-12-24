@@ -24,13 +24,13 @@ database was deleted. See "The Java server, retired" at the end.
 
 | File | What it does | Checked how |
 | --- | --- | --- |
-| `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. Where the server's size and replica count are set. | Deployed on 2026-12-05 over what existed. |
-| `modules/app.bicep` | The API server, the feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. The scale rule was set in the portal later that day and then written here; a what-if against the running server shows no difference in it. |
-| `maglev/Dockerfile`, `maglev/config.json` | Server image: Maglev set to fetch the MBTA's feed by itself, with the SQLite database of the feed current at build time. The route short-name rule is in `config.json`. | __IMAGE_CHECKED__ |
-| `scripts/Build-MaglevImage.ps1` | Builds Maglev from the pinned commit of the fork, then that image. Pushes nothing. | __BUILD_CHECKED__ |
-| `scripts/Deploy.ps1` | Runs the deployment in order, and moves a running server to a new feed. `-WhatIf` creates nothing. | Run for real on 2026-12-05 against the running server, with `-Image` and `-BudgetAmount 0`, and with `-WhatIf`. Not yet run: building the image itself, `-ExtraApiKeys`, and a first deployment into an empty group. |
-| `scripts/Switch-Revision.ps1` | Checks a revision of the server on its own address, then gives it all traffic and stops the others. Also the way back to an earlier revision. | Run by `Deploy.ps1` on 2026-12-05; `-Status` run. Going back to a stopped revision with `-Revision` has not been run. |
-| `scripts/feed-check.sh` | Asks the server which feed it holds, compares it with the MBTA's, and prints the status line that the schedule alert reads. Runs every six hours in Azure, in the server image's shell. | __CHECK_CHECKED__ |
+| `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. Where the server's size and replica count are set. | Deployed on 2026-12-24 over what existed. |
+| `modules/app.bicep` | The API server, the feed check, the availability test and the alerts. | Deployed on 2026-12-24 over what existed. The running revision has the start-up probe and the scale rule as written here. |
+| `maglev/Dockerfile`, `maglev/config.json` | Server image: Maglev set to fetch the MBTA's feed by itself, with the SQLite database of the feed current at build time. The route short-name rule is in `config.json`. | Built in the registry and running since 2026-12-24. The same recipe was built and run on this computer the evening before. |
+| `scripts/Build-MaglevImage.ps1` | Builds Maglev from the pinned commit of the fork, then that image. Pushes nothing. | Run on this computer on 2026-12-23, and with `-Registry` on 2026-12-24 for the image now running. `-MaglevImage` has not been run. |
+| `scripts/Deploy.ps1` | Runs the deployment in order, and moves a running server to a new image. `-WhatIf` creates nothing. | Run for real on 2026-12-24 against the running server, from single-revision mode, with `-Image`, `-BudgetAmount 0` and `-NoSwitch`, and with `-WhatIf`. Not yet run: building the image itself (with or without `-BuildInRegistry`), `-ExtraApiKeys`, and a first deployment into an empty group. |
+| `scripts/Switch-Revision.ps1` | Checks a revision of the server on its own address, then gives it all traffic and stops the others. Also the way back to an earlier revision. | Run on 2026-12-24 with `-Revision` for the new revision; `-Status` run. Going back with `-Revision` has not been run, but that night a stopped revision of the earlier image was started by hand with no traffic, answered after 55 seconds, and was stopped again. |
+| `scripts/feed-check.sh` | Asks the server which feed it holds, compares it with the MBTA's, and prints the status line that the schedule alert reads. Runs every six hours in Azure, in the server image's shell. | Run in the image on this computer against a current server, a server on an old feed, and with the server or the feed unreachable. Ran in Azure on 2026-12-24. |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
 | `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed. |
 | `otp/Dockerfile`, `otp/otp-config.json` | Trip planner image with the MBTA graph built in. | Built, pushed and running. |
@@ -50,7 +50,9 @@ database was deleted. See "The Java server, retired" at the end.
 
 ## Deploy
 
-Needs the Azure CLI signed in (`az login`) and Docker Desktop running.
+Needs the Azure CLI signed in (`az login`) and Docker Desktop running. With
+`-BuildInRegistry` the image is built in the registry and Docker is not
+needed.
 
 ```powershell
 .\infra\scripts\Deploy.ps1 -AlertEmail you@example.com   # the first time
@@ -71,7 +73,7 @@ existing budget alone, and the run of 2026-12-05 used it.
 
 ## When the MBTA publishes a new schedule
 
-Nothing to do. Since __DEPLOYED__ the server fetches the MBTA's feed by
+Nothing to do. Since 2026-12-24 the server fetches the MBTA's feed by
 itself: Maglev downloads it at every start and then every 24 hours, counted
 from that start, and loads it while it goes on answering if it has changed.
 How that behaves, what was measured, and what it does not guard against are
@@ -121,6 +123,13 @@ What happens, and why it is safe to run while riders are using the server:
 
 `-NoSwitch` stops after step 2, to look at the new revision on its own
 address first; `Switch-Revision.ps1 -Revision <name>` then does step 3.
+
+`-BuildInRegistry` builds both images in the container registry, as registry
+tasks, and nothing on this computer: no Docker Desktop is needed. It costs a
+few cents and took about six minutes on 2026-12-24 (three for Maglev, which
+is then kept, and two and a half for the server image). The image running
+since that day was built this way, by `Build-MaglevImage.ps1 -Registry`,
+because Docker Desktop had been closed on the PC that night.
 
 **Changing the server in the portal.** In multiple-revision mode, "Create
 new revision" starts a revision that gets no requests: give it traffic under
@@ -205,14 +214,14 @@ it in December 2026:
   suspended downtown, it listed no trains there where the Java server, on an
   older schedule, listed 34 that were not running.
 
-Since __DEPLOYED__, when the server moved from Maglev's build of 2 December
+Since 2026-12-24, when the server moved from Maglev's build of 2 December
 to its `main` of 23 December:
 
 - An alert the MBTA ties to a route and a stop together is listed on that
   route's arrivals at the stop, no longer on the stop itself. **At a stop
   with no arrivals coming, such an alert is not shown at all**, as with the
   Java server. On 2026-12-23 that was 8 of 43 boarding stops named by an
-  alert. It matters most in a closure: the Green Line is closed downtown on
+  alert, all at Alewife's bus bays and at Symphony late in the evening. It matters most in a closure: the Green Line is closed downtown on
   9 to 10 and 16 to 24 January 2027, and the closed platforms would then
   show neither trains nor the alert that explains why. Not fixed.
 - A trip the MBTA has cancelled carries its scheduled stops in its status.
@@ -240,7 +249,7 @@ update. The rule is the `route-short-name-fallback` setting in
 
 The setting is not in upstream Maglev. It is one commit in the fork
 `Frostfire25/maglev`, which is why the image is built from that fork
-(`MaglevCommit` in `Build-MaglevImage.ps1`). Until __DEPLOYED__ a script,
+(`MaglevCommit` in `Build-MaglevImage.ps1`). Until 2026-12-24 a script,
 `infra/image/route_short_names.py`, rewrote the feed before it was imported;
 it is in the repository's history. On the feed of 2026-12-22 the setting gave
 all 398 routes the name the script gave.

@@ -2,7 +2,8 @@
 .SYNOPSIS
   Builds the Maglev image: Maglev set to read the MBTA's schedule from its
   address and keep it up to date by itself, with the feed that is current now
-  already imported. Runs entirely on this computer; nothing is pushed.
+  already imported. Runs on this computer and pushes nothing, or, with
+  -Registry, runs in the Azure container registry and needs no Docker here.
 
 .DESCRIPTION
   Two builds. First Maglev itself, from the source commit named below, because
@@ -24,6 +25,7 @@
 
 .EXAMPLE
   .\Build-MaglevImage.ps1
+  .\Build-MaglevImage.ps1 -Registry <registry name>                              # build in the registry; the image is then already there
   .\Build-MaglevImage.ps1 -MaglevCommit <commit>                                 # another Maglev commit of the same repository
   .\Build-MaglevImage.ps1 -MaglevImage my-maglev:patched -MaglevLabel 7ef1f03-x   # a Maglev image you built yourself
 #>
@@ -35,8 +37,13 @@ param(
     # setting, which upstream Maglev did not have on 2026-12-04.
     [string]$MaglevRepository = 'https://github.com/Frostfire25/maglev.git',
     [string]$MaglevCommit = 'b16df0933fbae0169038911cf9d6c5db0b97d2c0',
-    # A Maglev image to build on in place of building that commit.
+    # A Maglev image to build on in place of building that commit. With
+    # -Registry it must be one the registry can pull.
     [string]$MaglevImage,
+    # Name of the Azure container registry to build in, as a registry task,
+    # instead of on this computer. Both builds run there and the image is in
+    # the registry when this returns. Costs a few cents; needs "az login".
+    [string]$Registry,
     # Names that build in the tag. Required with -MaglevImage.
     [string]$MaglevLabel
 )
@@ -67,7 +74,55 @@ function Invoke-DockerBuild {
     if ($exitCode -ne 0) { throw "docker build failed (exit code $exitCode). Is Docker Desktop running?" }
 }
 
-if (-not $MaglevImage) {
+# The same for a build in the registry. It runs as a registry task with
+# BuildKit switched on: "az acr build" builds without it, and Maglev's
+# Dockerfile needs it. The task file and, for a build from a folder, a copy of
+# that folder's files go up as the task's source; a build from a repository
+# address is fetched by the registry itself.
+function Invoke-RegistryBuild {
+    param([string]$Image, [string[]]$BuildArguments, [string]$Context)
+    $source = Join-Path ([System.IO.Path]::GetTempPath()) ("oba-acr-{0}" -f [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $source | Out-Null
+    try {
+        $buildContext = $Context
+        if (Test-Path $Context -PathType Container) {
+            Get-ChildItem $Context -File | Where-Object { $_.Name -notin 'mbta_gtfs.zip', '.dockerignore' } | Copy-Item -Destination $source
+            $buildContext = '.'
+        }
+        $quoted = ($BuildArguments | ForEach-Object { if ($_ -match '[\s,]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' '
+        $task = @(
+            'version: v1.1.0'
+            'steps:'
+            "  - build: -t {{.Run.Registry}}/$Image $quoted $buildContext"
+            '    env:'
+            '      - DOCKER_BUILDKIT=1'
+            '  - push:'
+            "      - '{{.Run.Registry}}/$Image'"
+        ) -join "`n"
+        [System.IO.File]::WriteAllText((Join-Path $source 'acb.yaml'), $task, (New-Object System.Text.UTF8Encoding($false)))
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & az acr run --registry $Registry --file acb.yaml $source | Out-Host; $exitCode = $LASTEXITCODE }
+        finally { $ErrorActionPreference = $previous }
+    }
+    finally { Remove-Item $source -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($exitCode -ne 0) { throw "The build in $Registry failed (exit code $exitCode)." }
+}
+
+if ($Registry -and -not $MaglevImage) {
+    $baseName = "$ImageName-base"
+    $ErrorActionPreference = 'Continue'
+    $existing = @(& az acr repository show-tags --name $Registry --repository $baseName -o tsv 2>$null)
+    $ErrorActionPreference = 'Stop'
+    if ($existing -contains $MaglevLabel) { Write-Host "Using ${baseName}:$MaglevLabel, built earlier in $Registry" }
+    else {
+        Write-Host "Building Maglev $MaglevLabel from $MaglevRepository in $Registry"
+        Invoke-RegistryBuild -Image "${baseName}:$MaglevLabel" -BuildArguments @('--build-arg', "GIT_COMMIT=$MaglevCommit", '--build-arg', "VERSION=$MaglevLabel") -Context "$MaglevRepository#$MaglevCommit"
+    }
+    # The registry pulls its own images under its login server's name.
+    $MaglevImage = "$Registry.azurecr.io/${baseName}:$MaglevLabel"
+}
+elseif (-not $MaglevImage) {
     $MaglevImage = "$ImageName-base:$MaglevLabel"
     $ErrorActionPreference = 'Continue'
     & docker image inspect $MaglevImage --format '{{.Id}}' 2>$null | Out-Null
@@ -129,16 +184,16 @@ $tag = 'feed-' + $lastModified.ToString('yyyyMMddTHHmmssZ') + "-$MaglevLabel-$re
 $image = "${ImageName}:$tag"
 
 Write-Host "Building $image (feed $($feedInfo.feed_start_date) to $($feedInfo.feed_end_date)); Maglev imports the feed during the build, which takes a few minutes"
-Invoke-DockerBuild @(
+$buildArguments = @(
     '--build-arg', "MAGLEV_IMAGE=$MaglevImage",
     '--build-arg', "FEED_SHA256=$feedSha256",
     '--build-arg', "FEED_LAST_MODIFIED=$lastModifiedText",
     '--build-arg', "FEED_START_DATE=$($feedInfo.feed_start_date)",
     '--build-arg', "FEED_END_DATE=$($feedInfo.feed_end_date)",
-    '--build-arg', "FEED_VERSION=$($feedInfo.feed_version)",
-    '--tag', $image,
-    $imageDir
+    '--build-arg', "FEED_VERSION=$($feedInfo.feed_version)"
 )
+if ($Registry) { Invoke-RegistryBuild -Image $image -BuildArguments $buildArguments -Context $imageDir }
+else { Invoke-DockerBuild ($buildArguments + @('--tag', $image, $imageDir)) }
 
 [pscustomobject]@{
     Image            = $image

@@ -12,8 +12,9 @@
     1. Deploy the template without the server image (registry, monitoring,
        Container Apps environment).
     2. Build the server image from the MBTA's current feed on this computer
-       and push it to the registry. Needs Docker Desktop running. Skipped
-       with -Image.
+       and push it to the registry. Needs Docker Desktop running. With
+       -BuildInRegistry the image is built in the registry and Docker is not
+       needed. Skipped with -Image.
     3. Deploy the template again with the image (server, feed check,
        availability test, alerts). On a running deployment this starts a new
        revision of the server that gets no requests yet.
@@ -47,7 +48,7 @@
   # A new image: build, push, start a new revision, check it, switch to it.
 
 .EXAMPLE
-  .\Deploy.ps1 -Image oba-mbta-maglev:feed-20261222T232227Z-5f18681-0a1b2c3d
+  .\Deploy.ps1 -Image oba-mbta-maglev:feed-20261222T232227Z-b16df09-76773446
   # Redeploy the template with an image already in the registry.
 
 .EXAMPLE
@@ -70,6 +71,9 @@ param(
     # Skip the build and deploy this image (repository:tag), which must be in
     # the registry.
     [string]$Image,
+    # Build the image in the registry, as a registry task, and not on this computer.
+    # Needs no Docker here; costs a few cents.
+    [switch]$BuildInRegistry,
     # Stop after starting the new revision: it runs with no requests until
     # Switch-Revision.ps1 gives it traffic.
     [switch]$NoSwitch,
@@ -187,8 +191,14 @@ if ($Image) {
 }
 else {
     Write-Host '2/4 Building the server image with the current feed imported, and pushing it to the registry (about 5 minutes)...'
-    $build = & (Join-Path $PSScriptRoot 'Build-MaglevImage.ps1')
-    $serverImage = Push-BundleImage -RegistryName $registryName -LocalImage $build.Image
+    if ($BuildInRegistry) {
+        $build = & (Join-Path $PSScriptRoot 'Build-MaglevImage.ps1') -Registry $registryName
+        $serverImage = $build.Image
+    }
+    else {
+        $build = & (Join-Path $PSScriptRoot 'Build-MaglevImage.ps1')
+        $serverImage = Push-BundleImage -RegistryName $registryName -LocalImage $build.Image
+    }
 }
 
 Write-Host '3/4 Deploying the server, the feed check, the availability test and the alerts...'
