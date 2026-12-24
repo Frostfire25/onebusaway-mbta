@@ -25,13 +25,12 @@ database was deleted. See "The Java server, retired" at the end.
 | File | What it does | Checked how |
 | --- | --- | --- |
 | `main.bicep` | Registry, monitoring, Container Apps environment, budget alert. Where the server's size and replica count are set. | Deployed on 2026-12-05 over what existed. |
-| `modules/app.bicep` | The API server, the daily feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. The scale rule was set in the portal later that day and then written here; a what-if against the running server shows no difference in it. |
-| `maglev/Dockerfile`, `maglev/config.json` | Server image: the published Maglev build, pinned by commit and digest, with the feed (short names added) and the SQLite database built from it. | Built, pushed and running. |
-| `image/route_short_names.py` | Gives a short name to the routes the MBTA publishes without one. The rule is in this file and nowhere else. | Run in every image build since 2026-11-30; the build fails if a new name clashes with another route's. |
-| `scripts/Build-MaglevImage.ps1` | Downloads the feed and builds that image. Pushes nothing. | Run, also with `-FeedUrl` and `-FeedLastModified` for an archived feed. The `-MaglevImage` option has not been run. |
+| `modules/app.bicep` | The API server, the feed check, the availability test and the alerts. | Deployed on 2026-12-05 over what existed. The scale rule was set in the portal later that day and then written here; a what-if against the running server shows no difference in it. |
+| `maglev/Dockerfile`, `maglev/config.json` | Server image: Maglev set to fetch the MBTA's feed by itself, with the SQLite database of the feed current at build time. The route short-name rule is in `config.json`. | __IMAGE_CHECKED__ |
+| `scripts/Build-MaglevImage.ps1` | Builds Maglev from the pinned commit of the fork, then that image. Pushes nothing. | __BUILD_CHECKED__ |
 | `scripts/Deploy.ps1` | Runs the deployment in order, and moves a running server to a new feed. `-WhatIf` creates nothing. | Run for real on 2026-12-05 against the running server, with `-Image` and `-BudgetAmount 0`, and with `-WhatIf`. Not yet run: building the image itself, `-ExtraApiKeys`, and a first deployment into an empty group. |
 | `scripts/Switch-Revision.ps1` | Checks a revision of the server on its own address, then gives it all traffic and stops the others. Also the way back to an earlier revision. | Run by `Deploy.ps1` on 2026-12-05; `-Status` run. Going back to a stopped revision with `-Revision` has not been run. |
-| `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure, in the server image's shell. | Ran in Azure on 2026-12-05. |
+| `scripts/feed-check.sh` | Asks the server which feed it holds, compares it with the MBTA's, and prints the status line that the schedule alert reads. Runs every six hours in Azure, in the server image's shell. | __CHECK_CHECKED__ |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
 | `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed. |
 | `otp/Dockerfile`, `otp/otp-config.json` | Trip planner image with the MBTA graph built in. | Built, pushed and running. |
@@ -70,11 +69,36 @@ The budget's start date is the first of the current month. A rerun in a
 later month may be refused for that reason; `-BudgetAmount 0` leaves the
 existing budget alone, and the run of 2026-12-05 used it.
 
-## When the MBTA publishes a new schedule, or the image recipe changes
+## When the MBTA publishes a new schedule
 
-The "schedule needs attention" alert emails when a new feed is published.
-Then, or after changing anything in `infra/maglev` or the short-name rule,
-with Docker Desktop running:
+Nothing to do. Since __DEPLOYED__ the server fetches the MBTA's feed by
+itself: Maglev downloads it at every start and then every 24 hours, counted
+from that start, and loads it while it goes on answering if it has changed.
+How that behaves, what was measured, and what it does not guard against are
+in [docs/maglev-self-updating-schedule.md](../docs/maglev-self-updating-schedule.md).
+
+- **When.** Each replica reloads at the time of day it last started, not at a
+  set hour. A feed the MBTA publishes is in use within 24 hours.
+- **How you know it happened.** No email is sent for an update. To see which
+  feed the server holds and when it loaded it:
+
+  ```powershell
+  (Invoke-RestMethod https://mbta.merrimackcomputer.club/healthz?verbose=true).dataFreshness
+  ```
+
+  `staticGtfsHash` is the SHA-256 of the feed file, and `staticGtfsLastUpdated`
+  is when the server loaded it. The feed check prints the same every six
+  hours (see "What watches the server").
+- **When it fails.** The server keeps the timetable it has and tries again
+  24 hours later. The "schedule needs attention" alert emails once the server
+  has gone 36 hours without taking a feed it should have. Then run
+  `Deploy.ps1`, which builds an image with the current feed in it.
+
+## Deploying a new image
+
+Run this after changing anything in `infra/maglev` or the Maglev commit, or
+when the alert says the server has stopped updating itself. Needs Docker
+Desktop running:
 
 ```powershell
 .\infra\scripts\Deploy.ps1
@@ -82,7 +106,9 @@ with Docker Desktop running:
 
 What happens, and why it is safe to run while riders are using the server:
 
-1. The image is built from the MBTA's current feed and pushed.
+1. Maglev is built from the commit pinned in `Build-MaglevImage.ps1`, the
+   server image is built on it with the MBTA's current feed imported, and the
+   image is pushed.
 2. The template starts a **new revision** of the server beside the one that
    is serving. The app is in multiple-revision mode and every share of
    traffic is held by name, so the new revision gets no requests.
@@ -91,27 +117,19 @@ What happens, and why it is safe to run while riders are using the server:
    (`https://ca-oba-mbta-api-v2---maglev.<environment domain>`), and only
    then gives it 100% and stops the previous revision. If a step fails,
    traffic is as it was.
-4. The feed check is run once, so the alert clears.
+4. The feed check is run once, so the alert reads the new revision.
 
-On 2026-12-05 this took three and a half minutes with an image already
-built, and a request to the server every five seconds through it all was
-answered every time.
-
-**If the app is in single-revision mode** when `Deploy.ps1` starts, it first
-puts it in multiple-revision mode and gives the serving revision all traffic
-by name. The app was switched to single-revision mode in the portal on
-2026-12-05, after the run above, so the next run will take this path, which
-has not been run with this script. When the mode was changed the same way on
-2026-12-02, Azure replaced the server's replica (the old one served until
-the new one was ready, three minutes for the Java server) and no request
-failed.
+`-NoSwitch` stops after step 2, to look at the new revision on its own
+address first; `Switch-Revision.ps1 -Revision <name>` then does step 3.
 
 **Changing the server in the portal.** In multiple-revision mode, "Create
 new revision" starts a revision that gets no requests: give it traffic under
 "Revision management", or with `Switch-Revision.ps1 -Revision <name>`, which
 checks it first. In single-revision mode Azure gives a new revision
 everything once its `/healthz` answers. Anything set in the portal and not in
-the template is undone by the next `Deploy.ps1`.
+the template is undone by the next `Deploy.ps1`. If the app is in
+single-revision mode when `Deploy.ps1` starts, it first puts it in
+multiple-revision mode and gives the serving revision all traffic by name.
 
 **To go back** to the revision before:
 
@@ -120,15 +138,15 @@ the template is undone by the next `Deploy.ps1`.
 .\infra\scripts\Switch-Revision.ps1 -Revision <earlier one>  # start it, check it, give it everything
 ```
 
-A stopped revision costs nothing and keeps its image and settings. Starting
-one again has not been tried with this script; Maglev takes about 20 to 30
-seconds to start.
+A stopped revision costs nothing and keeps its image and settings. An
+earlier revision starts with the timetable in its own image and, if it is a
+self-updating one, then loads the current feed.
 
-Image tags look like `feed-20261203T210112Z-0772fd4-e7f1385f`: the feed's
-publication time, the Maglev commit, then a fingerprint of `infra/maglev`
-and the short-name rule. To move to a newer Maglev, change the pin (commit
-tag and digest) in `maglev/Dockerfile`.
-
+Image tags look like `feed-20261222T232227Z-b16df09-76773446`: the
+publication time of the feed imported at build time, the Maglev commit, then
+a fingerprint of `infra/maglev`. A running server may have moved on from the
+feed its tag names. To move to another Maglev commit, change `MaglevCommit`
+in `Build-MaglevImage.ps1`.
 ## The server
 
 - **Container:** 1 vCPU and 2 GiB (`containerCpu`, `containerMemory` in
@@ -147,12 +165,18 @@ tag and digest) in `maglev/Dockerfile`.
   If a second replica ever starts, it has its own copy of everything kept in
   the container: a problem report sent from the phone app reaches only one
   of them, and the two poll the MBTA separately, so they can give slightly
-  different predictions for up to 30 seconds. It costs about 11 cents an
+  different predictions for up to 30 seconds. Each also updates its
+  timetable on its own clock, so for up to a day after the MBTA publishes
+  one can hold the new feed and the other the old. It costs about 11 cents an
   hour while it exists, and `alert-oba-mbta-scaled-out` emails. Two
   replicas have not been seen running.
-- **Data:** the schedule is a SQLite file inside the image. There is no
-  database. Problem reports sent from the phone app are stored in the
-  container and are lost when it is replaced.
+- **Data:** the schedule is a SQLite file in the container. The image
+  carries one built from the feed that was current when it was built, and
+  the server replaces it when the MBTA publishes. A replica that starts
+  after the MBTA has published loads the new feed before it answers, which
+  takes minutes, not seconds. There is no database. Problem
+  reports sent from the phone app are stored in the container and are lost
+  when it is replaced.
 - **Keys:** the secret `maglev-api-keys` on the app holds every key the
   server accepts, separated by commas. `Deploy.ps1` reads it back from the
   app and passes it in again. On a first deployment it holds the two phone
@@ -162,7 +186,7 @@ tag and digest) in `maglev/Dockerfile`.
 - **Identity:** `id-oba-mbta-app`, which may pull images and nothing else.
 - **Revisions:** the template sets multiple-revision mode with every share
   of traffic held by name. See "Changing the server in the portal" above.
-- **Probes:** `/healthz` for readiness, a port check for liveness.
+- **Probes:** a port check for start-up, which gives a start ten minutes, `/healthz` for readiness, and a port check for liveness.
 - **Open without a key:** `/healthz`, a welcome page at `/`, and `/metrics`
   (request counts and timings; no keys and nothing about who asked). Maglev
   has no setting to turn these off.
@@ -181,8 +205,22 @@ it in December 2026:
   suspended downtown, it listed no trains there where the Java server, on an
   older schedule, listed 34 that were not running.
 
+Since __DEPLOYED__, when the server moved from Maglev's build of 2 December
+to its `main` of 23 December:
+
+- An alert the MBTA ties to a route and a stop together is listed on that
+  route's arrivals at the stop, no longer on the stop itself. **At a stop
+  with no arrivals coming, such an alert is not shown at all**, as with the
+  Java server. On 2026-12-23 that was 8 of 43 boarding stops named by an
+  alert. It matters most in a closure: the Green Line is closed downtown on
+  9 to 10 and 16 to 24 January 2027, and the closed platforms would then
+  show neither trains nor the alert that explains why. Not fixed.
+- A trip the MBTA has cancelled carries its scheduled stops in its status.
+  Without them the iPhone app (26.4.0) closed when it opened such a stop.
+  This is one of the two commits in the fork.
+
 Maglev is pre-release software with no versioned release since February
-2026, which is why the image pins one commit by digest.
+2026, which is why the image is built from one pinned commit.
 
 ## Route short names
 
@@ -191,28 +229,26 @@ they show the kind of vehicle ("Subway", "Rail", "Ferry"). The MBTA's feed
 leaves the short name empty for 27 routes: Red, Orange, Blue and Mattapan,
 the commuter rail lines, the ferries, and the CapeFLYER.
 
-`image/route_short_names.py` fills them in before the schedule is imported into the
-server image, so no fork of OneBusAway or Maglev is involved:
+Maglev fills them in each time it loads a feed, so the names survive every
+update. The rule is the `route-short-name-fallback` setting in
+`maglev/config.json`:
 
-- the long name without a final " Line" or " Service": "Orange",
-  "Fitchburg", "Framingham/Worcester", "Foxboro Event";
-- ferries keep their whole name: "Lynn Ferry";
+- a route with no short name gets its long name, without a final " Line" or
+  " Service": "Orange", "Fitchburg", "Framingham/Worcester";
 - a route that already has a short name is never touched (Green Line B, C, D
   and E stay "B", "C", "D", "E").
 
-To change the names, edit `short_name_for()` or add a route to `OVERRIDES` in
-that file and run `Deploy.ps1`. To see what a feed would get without
-changing anything:
+The setting is not in upstream Maglev. It is one commit in the fork
+`Frostfire25/maglev`, which is why the image is built from that fork
+(`MaglevCommit` in `Build-MaglevImage.ps1`). Until __DEPLOYED__ a script,
+`infra/image/route_short_names.py`, rewrote the feed before it was imported;
+it is in the repository's history. On the feed of 2026-12-22 the setting gave
+all 398 routes the name the script gave.
 
-```powershell
-python infra\image\route_short_names.py infra\maglev\mbta_gtfs.zip --check
-```
-
-Without it Maglev returns an empty `routeShortName` for these routes.
-`routeLongName` is unchanged.
+Without the setting Maglev returns an empty `routeShortName` for these
+routes. `routeLongName` is unchanged.
 
 The trip planner has its own copy of the schedule and is not changed by this.
-
 ## Trip planner (test)
 
 OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp-v2`, 1 vCPU
@@ -321,10 +357,12 @@ another size.
 The deployment prints the address and a link that adds it to the iPhone app
 as a region called "Maglev trial MBTA".
 
-**What is in it.** The image (`maglev/Dockerfile`) is the published Maglev
+**What was in it.** The image as it was built then: the published Maglev
 build, unchanged, pinned by commit and digest, plus three things: the MBTA
-feed with the short names from `image/route_short_names.py`, the SQLite
-database Maglev builds from that feed, and `maglev/config.json`. Maglev
+feed with short names added by a script, the SQLite database Maglev built
+from that feed, and `maglev/config.json`. `Deploy-MaglevTest.ps1` would now
+build the server's self-updating image instead (see "The server"), which
+has not been tried for the test app. Maglev
 finds the database already matches the feed and starts in seconds. It needs
 `cdn.mbta.com` for live data only, not to start.
 
@@ -339,7 +377,7 @@ finds the database already matches the feed and starts in seconds. It needs
   `maglev-protected-api-key`.
 - **Schedule:** the feed in the image. To move to a newer feed, or a newer
   Maglev (change the pin in `maglev/Dockerfile`), run `Deploy-MaglevTest.ps1`
-  again. Nothing emails when its feed is out of date: the daily feed check
+  again. Nothing emails when its feed is out of date: the feed check
   speaks for the server only.
 
 **Cost** (prices read 2026-12-05). Nothing while stopped or asleep. At the
@@ -407,13 +445,27 @@ an app only as a whole, by address.
 
 ## What watches the server
 
-- **Daily feed check** (`caj-oba-mbta-feedcheck-v2`, 08:15 UTC). Compares
-  the feed in the running image with what the MBTA publishes and prints one
-  `OBA_FEED_STATUS` line.
-- **"Schedule needs attention"** (`alert-oba-mbta-schedule`) reads that line.
-  It emails once when a new feed is published, when the schedule has fewer
-  than four days left, or when the check has been silent for 36 hours, and
-  once when the problem clears.
+- **Feed check** (`caj-oba-mbta-feedcheck-v2`, every six hours). Asks the
+  running server which feed it holds, downloads the MBTA's current feed, and
+  prints one `OBA_FEED_STATUS` line: whether the two are the same, how long
+  the server has gone without taking a feed it should have, and how many days
+  its timetable has left.
+- **"Schedule needs attention"** (`alert-oba-mbta-schedule`) reads the newest
+  line. It emails once when a problem appears and once when it clears:
+  - the server has gone more than 36 hours without taking the MBTA's current
+    feed. A server whose daily update works never passes about 24. If the
+    MBTA publishes again inside those 36 hours the count starts again, so a
+    run of daily publications can delay this email;
+  - the server's timetable ends in fewer than 14 days
+    (`scheduleEndsAlertDays` in `main.bicep`). The MBTA has published a
+    season's feed as little as nine days before the last one ended, so this
+    can email around a change of season with nothing wrong; the email says
+    whether the server holds the MBTA's current feed;
+  - the check got no answer from the server, or could not download the feed;
+  - the check has printed nothing for 18 hours.
+- **Not covered by it:** a feed that loads but is wrong. Maglev accepts any
+  feed it can read; in a test it took one holding 200 trips and reported
+  itself healthy.
 - **Restart alert** and **memory alert** on the server. The memory alert
   fires at 90% of the container's 2 GiB by Azure's working-set figure, read
   for each revision by itself. Maglev rests at about 150 to 200 MiB by that
@@ -421,9 +473,8 @@ an app only as a whole, by address.
 - **Scale-out alert** (`alert-oba-mbta-scaled-out`) emails when more than
   one replica is running. It also fires for a few minutes when Azure
   replaces a replica and the old and new one overlap, as on 2026-12-05.
-- **Not watched:** whether the server answers from outside. See
-  "Availability test: off".
-## Custom domains
+- **Not watched:** whether the server answers from outside, except by the
+  feed check every six hours. See "Availability test: off".## Custom domains
 
 | Name | App | Certificate |
 | --- | --- | --- |

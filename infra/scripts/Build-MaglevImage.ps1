@@ -34,7 +34,7 @@ param(
     # Where Maglev's source comes from. It must have the route-short-name-fallback
     # setting, which upstream Maglev did not have on 2026-12-04.
     [string]$MaglevRepository = 'https://github.com/Frostfire25/maglev.git',
-    [string]$MaglevCommit = '7ef1f0362fcb214505c7c6b293b0ccc8e7dc2049',
+    [string]$MaglevCommit = 'b16df0933fbae0169038911cf9d6c5db0b97d2c0',
     # A Maglev image to build on in place of building that commit.
     [string]$MaglevImage,
     # Names that build in the tag. Required with -MaglevImage.

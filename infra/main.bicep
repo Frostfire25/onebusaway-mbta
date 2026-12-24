@@ -4,7 +4,7 @@
 // Deployed in two passes by infra/scripts/Deploy.ps1:
 //   1. With apiImage empty: everything except the app itself, so the container
 //      registry exists to push the server image to.
-//   2. With apiImage set: adds the container app, the daily feed check, the
+//   2. With apiImage set: adds the container app, the feed check, the
 //      availability test and the alerts.
 //
 // Size of the server: 1 vCPU and 2 GiB, one replica normally and up to two
@@ -12,11 +12,12 @@
 // sizes it; maglev-test.bicep is a separate, stopped test app.
 //
 // Design notes:
-// - There is no database. Maglev keeps the schedule in a SQLite file inside
-//   its image (see infra/maglev/Dockerfile), so the container starts in
-//   seconds and needs nothing but the MBTA's realtime feeds. Until 2026-12-05
-//   this template deployed the Java server with an Azure SQL database; that
-//   version is at commit 7d97bce.
+// - There is no database. Maglev keeps the schedule in a SQLite file in its
+//   container. The image carries one built from the feed that was current at
+//   build time (see infra/maglev/Dockerfile), and Maglev replaces it by
+//   itself when the MBTA publishes: it downloads the feed at every start and
+//   once a day. Until 2026-12-05 this template deployed the Java server with
+//   an Azure SQL database; that version is at commit 7d97bce.
 // - There is no virtual network. The Container Apps environment uses Azure's
 //   own networking, so nothing is billed for a load balancer or a public
 //   address.
@@ -48,11 +49,6 @@ param apiTraffic array = []
 @description('Server image in the registry, as repository:tag. Empty on the first pass, before the image has been pushed.')
 param apiImage string = ''
 
-@description('Last-Modified header of the MBTA feed the image was built from.')
-param feedLastModified string = ''
-
-@description('Last service date covered by that feed, as YYYYMMDD.')
-param feedEndDate string = ''
 
 @secure()
 @description('Every API key the server accepts, separated by commas. Deploy.ps1 supplies them; never stored in the repository.')
@@ -71,7 +67,7 @@ param containerMemory string = '2Gi'
 @description('Working-set memory at which the memory alert fires. Default is 90% of 2 GiB. Change it together with containerMemory. Maglev rests at about 150 to 200 MiB by this measure, which does not count the cached database file.')
 param memoryAlertBytes int = 1932735283
 
-@description('Most instances of the server that may run at once. 1 means it never scales out. Each instance holds its own copy of the schedule and polls the feeds itself, so two can give slightly different predictions for up to 30 seconds, and a problem report sent from the phone app reaches only one of them. A second instance costs about 11 cents an hour while it exists.')
+@description('Most instances of the server that may run at once. 1 means it never scales out. Each instance holds its own copy of the schedule, updates it by itself once a day counted from its own start, and polls the realtime feeds itself. So two can give slightly different predictions for up to 30 seconds, can be on different MBTA feeds for up to a day after the MBTA publishes, and a problem report sent from the phone app reaches only one of them. A second instance costs about 11 cents an hour while it exists.')
 @minValue(1)
 @maxValue(2)
 param apiMaxReplicas int = 2
@@ -80,6 +76,10 @@ param apiMaxReplicas int = 2
 @minValue(1)
 @maxValue(100)
 param scaleOutMemoryPercent int = 95
+
+@description('Days before the end of the timetable in the server at which the schedule alert emails. The MBTA has published the feed for a new season as little as nine days before the last one ended, so at 14 the alert can email once around a change of season although nothing is wrong; it says so when the server holds the current MBTA feed.')
+@minValue(1)
+param scheduleEndsAlertDays int = 14
 
 @description('Optional suffix for the new revision. Deploy.ps1 sets one so every deployment starts a fresh revision.')
 param revisionSuffix string = ''
@@ -246,8 +246,7 @@ module app 'modules/app.bicep' = if (deployApp) {
     appInsightsName: appInsights.name
     logWorkspaceId: logWorkspace.id
     actionGroupId: actionGroup.id
-    feedLastModified: feedLastModified
-    feedEndDate: feedEndDate
+    scheduleEndsAlertDays: scheduleEndsAlertDays
     enableAvailabilityTest: enableAvailabilityTest
   }
   dependsOn: [

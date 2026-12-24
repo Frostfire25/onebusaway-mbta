@@ -1,28 +1,30 @@
 <#
 .SYNOPSIS
-  Deploys OneBusAway for the MBTA to Azure from infra/main.bicep, and updates
-  a running deployment to the MBTA's current schedule.
+  Deploys OneBusAway for the MBTA to Azure from infra/main.bicep, and moves a
+  running deployment to a new server image.
 
 .DESCRIPTION
-  The server is Maglev with the schedule built into its image. Everything is
-  created by the template; this script only orders the steps that a template
-  cannot do by itself:
+  The server is Maglev. It fetches the MBTA's schedule by itself once a day,
+  and its image carries the schedule that was current when it was built, so
+  that it starts quickly. Everything is created by the template; this script
+  only orders the steps that a template cannot do by itself:
 
     1. Deploy the template without the server image (registry, monitoring,
        Container Apps environment).
     2. Build the server image from the MBTA's current feed on this computer
        and push it to the registry. Needs Docker Desktop running. Skipped
        with -Image.
-    3. Deploy the template again with the image (server, daily feed check,
+    3. Deploy the template again with the image (server, feed check,
        availability test, alerts). On a running deployment this starts a new
        revision of the server that gets no requests yet.
     4. Check the new revision on its own address, then give it all traffic
        and stop the previous one (Switch-Revision.ps1).
 
-  Run it again whenever the "schedule needs attention" alert says the MBTA has
-  published a new feed, or after changing anything in infra/maglev or the
-  route short-name rule. Custom domains, the shares of traffic and the API
-  keys are read from the running app and kept.
+  A new MBTA feed needs no run of this script: the server takes it by itself.
+  Run it again after changing anything in infra/maglev (the Maglev commit is
+  pinned in Build-MaglevImage.ps1), or when the "schedule needs attention"
+  alert says the server has stopped updating itself. Custom domains, the
+  shares of traffic and the API keys are read from the running app and kept.
 
   The API keys the server accepts are the phone apps' two, listed in
   infra/maglev/config.json, and any others given once with -ExtraApiKeys.
@@ -42,11 +44,16 @@
 
 .EXAMPLE
   .\Deploy.ps1
-  # A new MBTA feed: build, push, start a new revision, check it, switch to it.
+  # A new image: build, push, start a new revision, check it, switch to it.
 
 .EXAMPLE
-  .\Deploy.ps1 -Image oba-mbta-maglev:feed-20261203T210112Z-0772fd4-e7f1385f
-  # Redeploy the template with an image already in the registry and on this computer.
+  .\Deploy.ps1 -Image oba-mbta-maglev:feed-20261222T232227Z-5f18681-0a1b2c3d
+  # Redeploy the template with an image already in the registry.
+
+.EXAMPLE
+  .\Deploy.ps1 -Image oba-mbta-maglev:<tag> -NoSwitch
+  # Start the new revision and leave it with no requests, to look at it first.
+  # Then:  .\Switch-Revision.ps1 -Revision <the revision it printed>
 #>
 [CmdletBinding()]
 param(
@@ -60,9 +67,12 @@ param(
     [string]$EnvironmentSuffix = '-v2',
     # Monthly amount in USD for the budget alert. 0 leaves the budget out.
     [int]$BudgetAmount = 120,
-    # Skip the build and deploy this image (repository:tag). It must be in the
-    # registry, and on this computer so that its feed labels can be read.
+    # Skip the build and deploy this image (repository:tag), which must be in
+    # the registry.
     [string]$Image,
+    # Stop after starting the new revision: it runs with no requests until
+    # Switch-Revision.ps1 gives it traffic.
+    [switch]$NoSwitch,
     # API keys to accept beyond the two in infra/maglev/config.json. Give them
     # once; later runs keep whatever the app's secret holds.
     [string[]]$ExtraApiKeys,
@@ -146,8 +156,7 @@ if ($WhatIf) {
             apiCustomDomains = $domains
             apiTraffic       = $traffic
             apiImage         = $(if ($Image) { $Image } else { 'oba-mbta-maglev:what-if' })
-            feedLastModified = 'what-if'
-            feedEndDate      = '20000101'
+
             apiKeys          = 'what-if'
             protectedApiKey  = 'what-if'
             revisionSuffix   = 'whatif'
@@ -174,27 +183,18 @@ $registryName = $first.registryName.value
 
 if ($Image) {
     Write-Host "2/4 Using $Image, already in the registry."
-    $labels = (& docker image inspect $Image --format '{{json .Config.Labels}}' 2>$null | Out-String).Trim()
-    if (-not $labels) { throw "$Image is not on this computer, so its feed labels cannot be read. Pull it first, or run without -Image." }
-    $labels = $labels | ConvertFrom-Json
-    $build = [pscustomobject]@{
-        Image            = $Image
-        FeedLastModified = $labels.'org.onebusaway.mbta.feed-last-modified'
-        FeedEndDate      = $labels.'org.onebusaway.mbta.feed-end-date'
-    }
     $serverImage = $Image
 }
 else {
-    Write-Host '2/4 Building the server image from the current feed and pushing it to the registry (about 5 minutes)...'
+    Write-Host '2/4 Building the server image with the current feed imported, and pushing it to the registry (about 5 minutes)...'
     $build = & (Join-Path $PSScriptRoot 'Build-MaglevImage.ps1')
     $serverImage = Push-BundleImage -RegistryName $registryName -LocalImage $build.Image
 }
 
-Write-Host '3/4 Deploying the server, the daily feed check, the availability test and the alerts...'
+Write-Host '3/4 Deploying the server, the feed check, the availability test and the alerts...'
 $parameterFile = New-ParameterFile ($common + @{
         apiImage         = $serverImage
-        feedLastModified = $build.FeedLastModified
-        feedEndDate      = $build.FeedEndDate
+
         revisionSuffix   = "d$stamp"
         apiCustomDomains = $domains
         apiTraffic       = $traffic
@@ -209,6 +209,15 @@ finally { Remove-Item $parameterFile -Force -ErrorAction SilentlyContinue }
 $apiKeys = $null
 $protectedKey = $null
 
+if ($NoSwitch) {
+    Write-Host "4/4 Left out: $appName--d$stamp is starting and has no requests."
+    return [pscustomobject]@{
+        Image    = $serverImage
+        Revision = "$appName--d$stamp"
+        Next     = ".\infra\scripts\Switch-Revision.ps1 -Revision d$stamp   # waits for it, checks it on its own address, then gives it all traffic"
+    }
+}
+
 Write-Host '4/4 Checking the new revision on its own address, then giving it all traffic...'
 $serving = & (Join-Path $PSScriptRoot 'Switch-Revision.ps1') -ResourceGroup $ResourceGroup -NamePrefix $NamePrefix `
     -EnvironmentSuffix $EnvironmentSuffix -Revision "$appName--d$stamp"
@@ -216,15 +225,14 @@ $serving = & (Join-Path $PSScriptRoot 'Switch-Revision.ps1') -ResourceGroup $Res
 $apiUrl = $second.apiUrl.value
 $answering = Wait-ForApi -ApiUrl $apiUrl -TimeoutSeconds 120
 
-# Run the feed check once now, so the alert reads this deployment's feed and
-# not the previous one's until tomorrow morning.
+# Run the feed check once now, so the alert reads this revision's feed and
+# not the previous one's until the next check.
 Invoke-Az containerapp job start --resource-group $ResourceGroup --name $second.feedCheckJobName.value | Out-Null
 
 [pscustomobject]@{
     ApiUrl      = $apiUrl
     Answering   = $answering
     Image       = $serverImage
-    FeedEndDate = $build.FeedEndDate
     Serving     = $serving.Serving
     CheckUrl    = $serving.CheckUrl
     # The revisions before this one, newest first:  .\Switch-Revision.ps1 -Revision <name>  goes back.

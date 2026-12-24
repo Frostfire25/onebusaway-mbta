@@ -3,7 +3,9 @@
 Two ways to run [Maglev](https://github.com/OneBusAway/maglev), the Go rewrite of the
 OneBusAway API server, on this PC with the MBTA feeds. It was made to compare Maglev
 with the Java server that production ran until 2026-12-05; production now runs the
-baked image. Nothing here deploys anything or touches Azure.
+baked image, which since late December 2026 also updates its schedule by itself
+(see `docs/maglev-self-updating-schedule.md`). Nothing here deploys anything or
+touches Azure.
 
 The limits used in this folder, mostly 0.5 vCPU and 1 GiB, are for testing on this
 PC. They are not the server's size: in Azure the server has 1 vCPU and 2 GiB, with
@@ -11,10 +13,10 @@ up to 2 replicas, set in `infra/main.bicep`.
 
 | | Stock image | Baked image |
 | --- | --- | --- |
-| What it is | Maglev as published, with `config.mbta.json` mounted | Maglev plus the MBTA feed, the database built from it, and `infra/maglev/config.json` |
-| Schedule | Downloads the MBTA's feed at every start and once a day | The feed in the image; a new feed means a new image |
-| Route short names ("Red", "Fitchburg") | No: the MBTA's feed has none for 27 routes | Yes, when the feed is run through `route_short_names.py` first |
-| First answer on an empty disk, 0.5 vCPU / 1 GiB | 97 to 105 s | 8 s |
+| What it is | Maglev as published, with `config.mbta.json` mounted | Maglev built from the fork `Frostfire25/maglev`, plus the database built from the MBTA feed and `infra/maglev/config.json` |
+| Schedule | Downloads the MBTA's feed at every start and once a day | The same, but the image already holds the database of the feed current at build time, so a start loads nothing until the MBTA publishes again |
+| Route short names ("Red", "Fitchburg") | No: the MBTA's feed has none for 27 routes | Yes, from the `route-short-name-fallback` setting in its configuration, which only the fork has |
+| First answer on an empty disk, 0.5 vCPU / 1 GiB | 97 to 105 s | 8 s (measured on the image as it was before it updated itself) |
 | Port on this PC | 4100 | 4109 |
 
 Both pin Maglev by commit, because `latest` on Docker Hub is the 0.1.1 build from
@@ -42,8 +44,8 @@ answers until that is finished. Later starts reuse the database in the
 ## Baked image
 
 The recipe is `infra/maglev/Dockerfile`, the image the server in Azure runs (see
-`infra/README.md`). The build script downloads the MBTA's feed,
-gives it the short names from `infra/image/route_short_names.py`, and builds:
+`infra/README.md`). The build script builds Maglev from the fork, lets it download
+and import the MBTA's feed, and keeps the database:
 
 ```powershell
 $build = .\infra\scripts\Build-MaglevImage.ps1
@@ -53,9 +55,9 @@ docker run -d --name maglev-trial-baked --cpus 0.5 --memory 1g --memory-swap 1g 
 ```
 
 The build runs Maglev once to import the feed and copies the finished database into
-the image, which comes to about 770 MB (195 MB to download). It took 51 to 65 s on
-this PC on mains power and 143 s on low battery. Maglev recognises the database at
-start by the feed's hash and path and skips the import.
+the image, which came to about 920 MB with the feed of 2026-12-22. Maglev recognises
+the database at start by the feed's hash, its address and the database's path, and
+skips the import.
 
 - <http://127.0.0.1:4109/healthz>
 - <http://127.0.0.1:4109/api/where/arrivals-and-departures-for-stop/1_70068.json?key=org.onebusaway.iphone>

@@ -1,4 +1,4 @@
-// The API server (Maglev), its daily feed check, the availability test and
+// The API server (Maglev), its feed check, the availability test and
 // the alerts. Deployed by main.bicep once the server image is in the registry.
 
 param location string
@@ -36,8 +36,8 @@ param appInsightsName string
 param logWorkspaceId string
 param actionGroupId string
 
-param feedLastModified string
-param feedEndDate string
+@description('Days before the end of the timetable in the server at which the schedule alert emails.')
+param scheduleEndsAlertDays int
 param enableAvailabilityTest bool
 
 var image = '${registryLoginServer}/${apiImage}'
@@ -120,7 +120,9 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           }
           // Everything else Maglev needs is in /app/config.json inside the
           // image (infra/maglev/config.json): the feeds and the port. The keys
-          // given here replace the list in that file.
+          // given here replace the list in that file. The address of the
+          // MBTA's schedule is there too: Maglev downloads it at every start
+          // and once a day, and loads it when it has changed.
           env: [
             {
               name: 'TZ'
@@ -135,10 +137,24 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
               secretRef: 'maglev-api-keys'
             }
           ]
-          // No startup probe is set on purpose: Maglev opens its port only
-          // once it can answer, and Azure's default startup probe waits for
-          // exactly that, for up to 240 seconds. /healthz needs no API key.
+          // Maglev opens its port only once it can answer. A start is a few
+          // seconds while the MBTA's feed is the one in the image, and a few
+          // minutes once the MBTA has published since: the feed is loaded
+          // before the port opens. The startup probe gives a start ten
+          // minutes, and holds the liveness probe back until the port is open;
+          // without it the liveness probe would restart a container that was
+          // still loading, without end. /healthz needs no API key.
           probes: [
+            {
+              type: 'Startup'
+              tcpSocket: {
+                port: 8080
+              }
+              initialDelaySeconds: 10
+              periodSeconds: 10
+              timeoutSeconds: 3
+              failureThreshold: 60
+            }
             {
               type: 'Readiness'
               httpGet: {
@@ -187,7 +203,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
 }
 
 // ---------------------------------------------------------------------------
-// Daily feed check. Reports only; see scripts/feed-check.sh.
+// Feed check, every six hours. Reports only; see scripts/feed-check.sh.
 // ---------------------------------------------------------------------------
 
 resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
@@ -200,11 +216,12 @@ resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       triggerType: 'Schedule'
-      replicaTimeout: 300
+      replicaTimeout: 600
       replicaRetryLimit: 1
       scheduleTriggerConfig: {
-        // 08:15 UTC, early morning in Boston.
-        cronExpression: '15 8 * * *'
+        // Four times a day, so that a server that has stopped updating itself
+        // is reported within six hours of the alert's 36.
+        cronExpression: '15 2,8,14,20 * * *'
         parallelism: 1
         replicaCompletionCount: 1
       }
@@ -221,20 +238,18 @@ resource feedCheck 'Microsoft.App/jobs@2024-03-01' = {
             '-c'
             replace(loadTextContent('../scripts/feed-check.sh'), '\r', '')
           ]
-          // The size of this once-a-day check, not of the server. The server's
-          // is containerCpu and containerMemory, above.
+          // The size of this short check, not of the server. The server's is
+          // containerCpu and containerMemory, above.
           resources: {
             cpu: json('0.25')
             memory: '0.5Gi'
           }
           env: [
             {
-              name: 'FEED_LAST_MODIFIED'
-              value: feedLastModified
-            }
-            {
-              name: 'FEED_END_DATE'
-              value: feedEndDate
+              // The server's own address: the check asks whichever revision
+              // is answering riders.
+              name: 'SERVER_URL'
+              value: apiUrl
             }
           ]
         }
@@ -445,9 +460,12 @@ resource scaledOutAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = if (apiMa
   }
 }
 
-// Reads the line the daily feed check prints. The made-up row from the year
-// 2000 makes silence detectable: without it, no log lines would mean no result
-// and therefore no alert.
+// Reads the newest line the feed check has printed. The server fetches the
+// MBTA's feed by itself once a day, so a new feed is not a problem; the
+// server failing to take one is. behind_hours is worked out by the check
+// (scripts/feed-check.sh) and stays under about 24 while the server's own
+// update works. The made-up row from the year 2000 makes silence detectable:
+// without it, no log lines would mean no result and therefore no alert.
 var feedStatusQuery = '''
 union isfuzzy=true
     (ContainerAppConsoleLogs_CL | where Log_s has 'OBA_FEED_STATUS' | project TimeGenerated, Log_s),
@@ -455,10 +473,13 @@ union isfuzzy=true
 | summarize arg_max(TimeGenerated, Log_s)
 | extend status = parse_json(extract('OBA_FEED_STATUS (.*)$', 1, Log_s))
 | extend area = 'schedule', problem = case(
-    TimeGenerated < ago(36h), 'The daily feed check has not reported in 36 hours.',
-    tobool(status.update_available), 'The MBTA has published a new schedule feed. Run infra/scripts/Deploy.ps1.',
-    toint(status.days_left) < 4, 'The schedule in the running server ends in fewer than 4 days.',
-    tobool(status.feed_reachable) == false, 'The daily feed check could not reach the MBTA feed.',
+    TimeGenerated < ago(18h), 'The feed check has not reported in 18 hours.',
+    tobool(status.server_reachable) == false, 'The feed check got no answer from the server.',
+    tobool(status.feed_reachable) == false, 'The feed check could not download the MBTA feed.',
+    isnull(toint(status.behind_hours)), 'The feed check could not tell whether the server holds the current MBTA feed.',
+    toint(status.behind_hours) > 36, 'The server has not taken the current MBTA feed in over 36 hours: its own daily update is failing. Run infra/scripts/Deploy.ps1 to put the current feed in by hand, then look in the server log for: Error updating GTFS data.',
+    toint(status.days_left) < __DAYS__ and tobool(status.current), 'The timetable in the server ends in fewer than __DAYS__ days, and it is the current MBTA feed. Nothing to do unless the MBTA has still not published a new one a few days before the end.',
+    toint(status.days_left) < __DAYS__, 'The timetable in the server ends in fewer than __DAYS__ days and the MBTA has published a newer feed.',
     '')
 | where isnotempty(problem)
 | summarize arg_max(TimeGenerated, problem, Log_s) by area
@@ -471,7 +492,7 @@ resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-prev
   kind: 'LogAlert'
   properties: {
     displayName: 'OneBusAway schedule needs attention'
-    description: 'A new MBTA feed is available, the schedule is about to run out, or the daily feed check has gone quiet.'
+    description: 'The server has stopped taking new MBTA feeds, its timetable is about to run out, or the feed check has gone quiet or cannot reach the server or the feed.'
     severity: 2
     enabled: true
     scopes: [
@@ -482,7 +503,7 @@ resource feedStatusAlert 'Microsoft.Insights/scheduledQueryRules@2023-03-15-prev
     criteria: {
       allOf: [
         {
-          query: feedStatusQuery
+          query: replace(feedStatusQuery, '__DAYS__', string(scheduleEndsAlertDays))
           timeAggregation: 'Count'
           dimensions: [
             {
