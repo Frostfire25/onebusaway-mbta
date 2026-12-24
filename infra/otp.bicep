@@ -24,6 +24,9 @@ param revisionSuffix string = ''
 param containerCpu string = '1.0'
 param containerMemory string = '2Gi'
 
+@description('Most replicas at once. 2 is what the user set in the portal on 2026-12-03; a second one starts only above 50 requests at a time.')
+param maxReplicas int = 2
+
 @description('Maximum Java heap. The loaded graph needs about 0.9 GB of it.')
 param javaMaxHeap string = '1400m'
 
@@ -207,7 +210,7 @@ resource tripPlanner 'Microsoft.App/containerApps@2025-01-01' = {
       scale: {
         // Zero replicas means nothing is billed. Any request wakes it.
         minReplicas: 0
-        maxReplicas: 1
+        maxReplicas: maxReplicas
         cooldownPeriod: sleepAfterSeconds
         rules: [
           {

@@ -29,14 +29,22 @@ It was deployed as revision `ca-oba-mbta-otp-v2--d20261203194819`.
 
 | Feed | What it gives the trip planner | When it is read |
 | --- | --- | --- |
-| **MBTA schedule** (GTFS), `https://cdn.mbta.com/MBTA_GTFS.zip` | Stops, routes and timetables | Once, when the image is built. The running image holds the feed published 27 November 2026, good to 12 December. |
-| **OpenStreetMap streets** for Massachusetts and Rhode Island, from Geofabrik | Streets and paths, for walking and cycling | Once, when the image is built (downloaded 29 November 2026). |
+| **MBTA schedule** (GTFS), `https://cdn.mbta.com/MBTA_GTFS.zip` | Stops, routes and timetables | Every time the MBTA publishes a new one. Since 24 December 2026 a job in Azure checks once a day at 03:30 Boston time, and builds a new image when the feed has changed. |
+| **OpenStreetMap streets** for Massachusetts and Rhode Island, from Geofabrik | Streets and paths, for walking and cycling | Not refreshed by itself: the copy downloaded on 29 November 2026 is used for every build. |
 | **Bluebikes stations** (GBFS 2.3), `https://gbfs.bluebikes.com/gbfs/2.3/gbfs.json` | Where the stations are (596 on 3 December), and how many bikes and free docks each has right now | When the trip planner starts, then once a minute while it is awake. Not at all while it sleeps. |
 
 The first two are combined into one "graph" file when the image is built,
 and the trip planner loads that file every time it starts. The bike feed is
 different: it is live, so the trip planner fetches it itself while running
 and attaches each station to the nearest street.
+
+The schedule has an end date, and after it the trip planner finds no transit.
+That happened from 13 to 23 December 2026, because the image deployed on
+3 December held a feed that ended on the 12th and nothing rebuilt it. The
+daily job is what prevents it now, and it emails if the timetable gets within
+14 days of its end. It is described in [infra/README.md](../infra/README.md)
+under "Daily schedule refresh". The same job gives a name to the routes the
+MBTA publishes without a short one, so a subway leg says "Red".
 
 Not fed to the trip planner: live transit delays. It plans transit from the
 timetable.
@@ -85,11 +93,10 @@ Bikeshare", and the map gets a Bikes layer.
   offered as a data set of its own, the service may not suggest it is
   endorsed by Bluebikes or the cities that own it, and their names and logos
   may not be used as branding without written permission.
-- **Going back.** The previous image is still in the registry:
-
-  ```powershell
-  .\infra\scripts\Deploy-TripPlanner.ps1 -Image oba-mbta-otp:feed-20261127T215729Z
-  ```
+- **Turning it off again.** Empty the `updaters` list in
+  `infra/otp/router-config.json` and run
+  `infra\scripts\Deploy-TripPlannerRefresh.ps1`. The daily job's next run
+  builds an image without bike share and switches to it.
 
 More detail, with the measurements, is in [infra/README.md](../infra/README.md)
 under "Trip planner".

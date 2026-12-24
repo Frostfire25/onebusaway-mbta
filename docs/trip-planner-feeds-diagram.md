@@ -4,7 +4,7 @@ Where the trip planner's data comes from, and when each piece is read.
 
 ```mermaid
 flowchart LR
-  subgraph build["When the image is built, on the PC"]
+  subgraph build["When the MBTA publishes a schedule: the daily job in Azure"]
     sched["MBTA schedule<br/>(GTFS file)"]
     streets["OpenStreetMap streets<br/>(Massachusetts, Rhode Island)"]
     gfile["Graph file<br/>inside the image"]

@@ -6,14 +6,20 @@
 
 .DESCRIPTION
   Needs Docker Desktop with about 5 GB of memory free for the graph build.
-  Street data is OpenStreetMap for Massachusetts and Rhode Island (the
-  Providence line), reduced to roads, paths and platforms and cropped to the
-  area the MBTA serves. Downloads are kept in infra/otp/work and reused;
-  pass -RefreshMap to fetch the street data again.
+  Routes the MBTA publishes without a short name (subway, commuter rail,
+  ferries) are given one first by infra/image/route_short_names.py, so trip
+  plans say "Red" where they would say nothing. Street data is OpenStreetMap
+  for Massachusetts and Rhode Island (the Providence line), reduced to roads,
+  paths and platforms and cropped to the area the MBTA serves. Downloads are
+  kept in infra/otp/work and reused; pass -RefreshMap to fetch the street data
+  again.
 
   -GraphFromImage skips all of that and takes the graph, and so the schedule,
   from a trip planner image built earlier. Use it when only the configuration
   (otp-config.json, router-config.json) has changed.
+
+  In Azure the daily refresh job does the same without this computer; see
+  Deploy-TripPlannerRefresh.ps1.
 
 .OUTPUTS
   An object describing the image: its local name and tag, and the feed it holds.
@@ -35,8 +41,10 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'TripPlannerRecipe.ps1')
 
 $otpDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'otp'
+$shortNamesDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'image'
 $srcDir = Join-Path $otpDir 'work\src'
 $graphDir = Join-Path $otpDir 'work\graph'
 New-Item -ItemType Directory -Force $srcDir, $graphDir | Out-Null
@@ -50,6 +58,8 @@ if ($GraphFromImage) {
     $labels = $labelText | ConvertFrom-Json
     $lastModifiedText = $labels.'org.onebusaway.mbta.feed-last-modified'
     if (-not $lastModifiedText -or $lastModifiedText -eq 'unknown') { throw "$GraphFromImage does not say which feed it holds." }
+    # The tag this build gives says the graph has the route short names.
+    if ($labels.'org.onebusaway.mbta.route-short-names' -ne 'yes') { throw "The graph in $GraphFromImage was built without route short names. Build from the feed instead (leave -GraphFromImage out)." }
     $feedInfo = [pscustomobject]@{
         feed_start_date = $labels.'org.onebusaway.mbta.feed-start-date'
         feed_end_date   = $labels.'org.onebusaway.mbta.feed-end-date'
@@ -94,6 +104,13 @@ else {
     }
     finally { $zip.Dispose() }
 
+    # --- Route short names --------------------------------------------------
+    # Rewrites routes.txt inside the zip; stops the build if a new name
+    # clashes with another route's.
+    Write-Host 'Giving a short name to the routes that have none'
+    Invoke-Docker run --rm -v "${graphDir}:/feed" -v "${shortNamesDir}:/rule:ro" python:3-alpine `
+        python /rule/route_short_names.py /feed/mbta.gtfs.zip
+
     # --- Streets ------------------------------------------------------------
     $osmPath = Join-Path $graphDir 'boston.osm.pbf'
     if ($RefreshMap -or -not (Test-Path $osmPath)) {
@@ -125,21 +142,8 @@ else {
 # --- Image ------------------------------------------------------------------
 $lastModified = [DateTimeOffset]::Parse($lastModifiedText, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
 
-# The tag names the feed and the recipe: the second part is a fingerprint of
-# the files that go into the image besides the graph (the Dockerfile and the
-# two configuration files). A change to the configuration therefore gives a
-# new tag, and the image it replaces stays in the registry to go back to.
-$recipeNames = 'Dockerfile', '.dockerignore', 'otp-config.json', 'router-config.json'
-$recipeFiles = Get-ChildItem $otpDir -File -Force | Where-Object { $recipeNames -contains $_.Name } | Sort-Object Name
-$hasher = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $recipeText = ($recipeFiles | ForEach-Object {
-            # Line endings differ between checkouts and must not change the tag.
-            $_.Name + "`n" + [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($_.FullName)).Replace("`r`n", "`n")
-        }) -join "`n"
-    $recipe = -join ($hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($recipeText)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') })
-}
-finally { $hasher.Dispose() }
+# The tag names the feed and the recipe; see TripPlannerRecipe.ps1.
+$recipe = Get-TripPlannerRecipe
 
 $tag = 'feed-' + $lastModified.ToString('yyyyMMddTHHmmssZ') + "-$recipe"
 $image = "${ImageName}:$tag"

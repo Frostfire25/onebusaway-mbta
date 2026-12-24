@@ -5,3 +5,5 @@ infra/maglev/mbta_gtfs.zip
 infra/otp/work/
 # Compiled output of infra/main.bicep
 infra/*.json
+# Left by python -m unittest discover infra/otp-refresh
+__pycache__/

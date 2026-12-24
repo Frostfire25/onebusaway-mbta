@@ -34,8 +34,13 @@ database was deleted. See "The Java server, retired" at the end.
 | `scripts/feed-check.sh` | Prints the status line that the schedule alert reads. Runs daily in Azure, in the server image's shell. | Ran in Azure on 2026-12-05. |
 | `scripts/Common.ps1` | Helpers shared by the scripts. | Used by the deployment. |
 | `otp.bicep` | The trip planner (OpenTripPlanner) as a separate container app. References the environment, registry and identity without changing them. | Deployed. |
-| `otp/Dockerfile`, `otp/otp-config.json`, `otp/router-config.json` | Trip planner image with the MBTA graph built in. `router-config.json` names the bike share feed the trip planner reads while it runs. | Built, pushed and running. |
-| `scripts/Build-TripPlannerImage.ps1` | Downloads the schedule and street data and builds that image; with `-GraphFromImage`, reuses the graph of an earlier image instead. Pushes nothing. | The full build ran as part of the first deployment, except the street-data step, whose commands were run by hand first and then copied in. `-GraphFromImage` was run on 2026-12-03 and gave the image now deployed. |
+| `otp/Dockerfile`, `otp/otp-config.json`, `otp/router-config.json` | Trip planner image with the MBTA graph built in. `router-config.json` names the bike share feed the trip planner reads while it runs. The Dockerfile's first stage, without a graph, is also built on its own as `oba-mbta-otp-base`. | Built, pushed and running. |
+| `scripts/Build-TripPlannerImage.ps1` | On this computer: downloads the schedule and street data, names the routes without a short name, and builds that image; with `-GraphFromImage`, reuses the graph of an earlier image instead. Pushes nothing. | The full build ran on 2026-12-23, before the short-name step was added to it; that step has not been run from this script. `-GraphFromImage` was run on 2026-12-03. |
+| `scripts/TripPlannerRecipe.ps1` | Works out the recipe, the last part of every trip planner image tag. | Used by the scripts above and below. |
+| `otp-refresh.bicep`, `otp-refresh/Dockerfile`, `otp-refresh/refresh.py` | The daily schedule refresh: a job that puts the trip planner on the MBTA's newest feed, its identity, and its alert. See "Daily schedule refresh". | Deployed on 2026-12-24 and run six times by hand that night. |
+| `otp-refresh/test_refresh.py` | Checks of the job's decisions that need no network: `python -m unittest discover infra/otp-refresh`. | Passes. |
+| `scripts/Deploy-TripPlannerRefresh.ps1` | Builds the job's images in the registry (no Docker needed) and deploys `otp-refresh.bicep`. `-WhatIf` creates nothing; `-NoSchedule` leaves the job to be started by hand. | Run for real on 2026-12-24, with and without `-NoSchedule`, and with `-WhatIf`. |
+| `scripts/Start-TripPlannerRefresh.ps1` | Runs the job now and shows what it did; `-Force`, `-Measure`, `-RehearsePutBack`, and `-Show` for an earlier run. | All run on 2026-12-24 except `-Force` by itself, which `-RehearsePutBack` includes. |
 | `scripts/Deploy-TripPlanner.ps1` | Builds, pushes and deploys the trip planner. `-WhatIf` creates nothing. | Run for real, the last time on 2026-12-03 with `-Image`; the bound domain and its certificate were carried over. |
 | `scripts/Set-TripPlanner.ps1` | Shows whether the trip planner is awake, asleep or off; turns it off and on. | Showing the state was run against the current app. Off and On were run against the first one, before the app was renamed. |
 | `scripts/Test-TripPlanner.ps1` | Plans one trip with the query the iPhone app sends, in any of the app's modes, or lists bike share stations as the app's map does. | Run against the one in Azure. |
@@ -212,7 +217,10 @@ python infra\image\route_short_names.py infra\maglev\mbta_gtfs.zip --check
 Without it Maglev returns an empty `routeShortName` for these routes.
 `routeLongName` is unchanged.
 
-The trip planner has its own copy of the schedule and is not changed by this.
+The trip planner has its own copy of the schedule. The same file names its
+routes too, in the daily refresh job and in `Build-TripPlannerImage.ps1`, so
+the two show the same names. Before 2026-12-24 its subway, commuter rail and
+ferry legs had none.
 
 ## Trip planner (test)
 
@@ -220,7 +228,9 @@ OpenTripPlanner 2.10.0 in its own container app, `ca-oba-mbta-otp-v2`, 1 vCPU
 and 2 GiB, at `https://mbta-otp.merrimackcomputer.club`. It plans transit,
 walking and, since 2026-12-03, Bluebikes bike share. The iPhone app
 (26.4.0 and later) uses it when the region is added with
-`otp-graphql-url=https://mbta-otp.merrimackcomputer.club/otp`.
+`otp-graphql-url=https://mbta-otp.merrimackcomputer.club/otp`. It may run up
+to 2 replicas; that was set in the portal on 2026-12-03 and `otp.bicep` now
+says the same.
 
 It is billed only while a replica is running: about $0.11 an hour at the
 prices read on 2026-11-27 (the same on 2026-12-03). With no requests for ten
@@ -262,17 +272,103 @@ log, or run `Set-TripPlanner.ps1`.
 ```
 
 - The graph holds the schedule that was current when the image was built.
-  After the schedule's end date the planner finds no transit; rebuild then.
-  The image running since 2026-12-03 holds the feed of 2026-11-27 (to
-  2026-12-12), taken over from the image before it with `-GraphFromImage`.
+  After the schedule's end date the planner finds no transit. That happened
+  from 2026-12-13 to 2026-12-23: the image held the feed of 2026-11-27, which
+  ended on 2026-12-12, and nothing rebuilt it. Since 2026-12-24 the daily
+  refresh job does; see "Daily schedule refresh" below.
 - Transit is planned from the schedule only. Live delays are not fed to it.
 - Street data covers Massachusetts and Rhode Island inside the box
-  `-71.95,41.50,-70.15,42.90`. Building the graph needs about 4 GB of memory
-  in Docker and takes about three minutes.
-- Image tags are `feed-<when the feed was published>-<fingerprint>`; the
-  fingerprint is of `otp/Dockerfile` and the two configuration files, so a
-  configuration change gives a new tag and the old image stays to go back to.
+  `-71.95,41.50,-70.15,42.90`, as downloaded on 2026-11-29. Building the
+  graph takes about six minutes on this computer, with a 6 GB Java heap.
+- Image tags are `feed-<when the feed was published>-<recipe>`; the recipe is
+  a fingerprint of `otp/Dockerfile`, the two configuration files and the
+  route short-name rule (`scripts/TripPlannerRecipe.ps1`), so a change to any
+  of them gives a new tag and the old image stays to go back to.
 - Its custom domain is described under "Custom domains".
+
+### Daily schedule refresh
+
+A scheduled job, `caj-oba-mbta-otprefresh-v2`, keeps the trip planner on the
+MBTA's current feed without this computer. It runs every day at 08:30 UTC
+(03:30 in Boston in winter, 04:30 in summer), at 4 vCPU and 8 GiB:
+
+1. It compares the feed's publication time and the recipe with the image the
+   trip planner is running. The same: it says so and stops, after about 30
+   seconds.
+2. Otherwise it downloads the feed. A feed that starts later than today is
+   left for another day; one that ends within a week is refused.
+3. It names the routes that have no short name, and builds the graph with
+   the street extract inside its own image.
+4. It starts the trip planner on the new graph inside the job, with the Java
+   settings production has, and plans two subway trips for 08:30 today and a
+   week from today. Each must use transit, and every transit leg must have a
+   route name. Until this point nothing outside the job has changed, and a
+   failure leaves the trip planner as it was.
+5. It adds the graph to `oba-mbta-otp-base` in the registry and changes the
+   trip planner's image. Only the image is sent, so the domain, the scale and
+   the size stay. Azure moves traffic when the new revision reports healthy.
+6. It plans the same trips on the public address. If they fail it puts the
+   previous image back.
+7. It removes trip planner images from the registry, keeping the newest
+   three and the one it replaced.
+
+Every run ends with one line, `OTP_REFRESH_STATUS {...}`, with the result
+(`unchanged`, `updated`, `waiting` or `failed`), the reason for a failure,
+whether the old image was put back, and how many days the running timetable
+has left. The alert `alert-oba-mbta-otp-schedule` reads it hourly and emails
+`ag-oba-mbta` once when a run fails (the email says whether the trip planner
+is on its old timetable), when the timetable has fewer than 14 days left, or
+when no run has reported for 36 hours, and once more when that clears. It is
+separate from the server's schedule alert and reads a different marker.
+
+```powershell
+.\infra\scripts\Start-TripPlannerRefresh.ps1                    # run it now; does nothing if the feed is unchanged
+.\infra\scripts\Start-TripPlannerRefresh.ps1 -Force             # rebuild and publish anyway
+.\infra\scripts\Start-TripPlannerRefresh.ps1 -Show <run name>   # what an earlier run did
+.\infra\scripts\Deploy-TripPlannerRefresh.ps1                   # after changing the job, the configuration or the short-name rule
+```
+
+Measured on 2026-12-24, all started by hand:
+
+| Run | Took | What it did |
+| --- | --- | --- |
+| `-Measure` | 207 s | Built the graph in 156 s at a peak of 6.1 of 8 GiB, started it in 18 s, four plans found transit. Published nothing. |
+| First real run | 336 s | New recipe (short names), same feed: built, checked, pushed a 132 MB layer, switched, checked the public address, removed the oldest image. |
+| Unchanged feed, three times | 25 to 37 s | Nothing. |
+| `-RehearsePutBack` | about 405 s | Switched to a fresh image, treated the check as failed, put the previous image back; the alert's query reported it, and reported nothing after the next ordinary run. |
+
+- **Not rehearsed:** a failure before the switch (a clash of route names, a
+  graph that does not start, a plan without transit), the alert's email
+  itself, and a run on the schedule; the first is due at 08:30 UTC on
+  2026-12-24.
+- **What it may do.** It runs as its own identity, `id-oba-mbta-otp-refresh`,
+  with two role assignments: `AcrPush` on the registry, and `Container Apps
+  Contributor` on the trip planner app alone. Removing old images uses a
+  registry token, `otp-prune`, that can read and delete in the repository
+  `oba-mbta-otp` and nowhere else, because a role cannot be limited to one
+  repository in this registry. `Deploy-TripPlannerRefresh.ps1` makes the
+  token and renews its password on every run; the password is a secret of the
+  job and is kept nowhere else.
+- **Cost**, at the list prices read on 2026-12-23 ($0.000024 per vCPU-second
+  and $0.000003 per GiB-second, so $0.0072 a minute for this job): about 12
+  cents a month for the daily runs that find nothing, 4 cents for each new
+  feed, 2 cents for the ten minutes the trip planner stays awake after a
+  switch, and $0.50 a month for the alert rule. With six feeds a month, about
+  $1 a month.
+- **After a change to the recipe** (the configuration files, the Dockerfile
+  or the short-name rule) run `Deploy-TripPlannerRefresh.ps1`; the next run
+  of the job rebuilds the graph although the feed is the same.
+- **Streets** are the extract in the job's image, copied from
+  `infra/otp/work/graph/boston.osm.pbf` on this computer. For newer streets:
+  `Build-TripPlannerImage.ps1 -RefreshMap`, then
+  `Deploy-TripPlannerRefresh.ps1`, then `Start-TripPlannerRefresh.ps1 -Force`.
+- **Going back** to an earlier image by hand:
+  `az containerapp update -g rg-oba-mbta -n ca-oba-mbta-otp-v2 --image crobalvlxddgpszi5y.azurecr.io/oba-mbta-otp:<tag>`.
+  If that image holds an older feed or recipe, the job's next run moves the
+  trip planner forward again.
+- `Deploy-TripPlannerRefresh.ps1` leaves earlier versions of the job's own
+  image in the registry (about 0.1 GB each); remove one with
+  `az acr repository delete -n crobalvlxddgpszi5y --image oba-mbta-otp-refresh:<tag>`.
 
 ### Bike share
 
